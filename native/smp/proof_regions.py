@@ -1,6 +1,6 @@
 """The SMP and staff-tools between players in different regions, on a real dedicated server.
 
-    python3 proof_regions.py ENGINE CTL RESOURCES OUT [--regions on|off] [--crash|--crash-planned|--crash-split]
+    python3 proof_regions.py ENGINE CTL RESOURCES OUT [--regions on|off] [--crash|--crash-planned|--crash-staff|--crash-split]
 
 ENGINE is a dedicated-server engine built with BOTH mods, because `/invsee` and `/endersee` are staff-tools' since the
 SMP's 0.38.0 and the SMP no longer registers them: put copies of `native/smp` and `native/staff-tools` in one folder
@@ -623,10 +623,22 @@ def crash_restart(server, alex, steve, out, mode):
         tell(alex, "/invsee Steve")
         menu = menu_of(alex, "Steve's inventory")
         torch = next(i for i, e in menu.items() if i < 36 and e["item"] == "minecraft:torch")
-        alex.click(300 + torch)
-        expected = ({"emerald": 5, "torch": 7}, {"diamond": 10})
-        for c, items in zip(clients, expected):
-            expect(c, items, "staff transfer complete")
+        if mode == "--crash-staff":
+            owed = staff_log_path(server).with_name("owed.json")
+
+            def staff_transactions():
+                if not owed.exists():
+                    return []
+                return json.loads(owed.read_text())["journal"]["txs"]
+
+            alex.run("click-slot", 300 + torch)
+            wait_until("staff move journal", staff_transactions, seconds=5, interval=0.002)
+            expected = ({"emerald": 5}, {"diamond": 10, "torch": 7})
+        else:
+            alex.click(300 + torch)
+            expected = ({"emerald": 5, "torch": 7}, {"diamond": 10})
+            for c, items in zip(clients, expected):
+                expect(c, items, "staff transfer complete")
     if mode == "--crash-split":
         steve.quit()
         wait_until("Steve's logout save", lambda: files[1].read_bytes() != checkpoint[1])
@@ -636,6 +648,8 @@ def crash_restart(server, alex, steve, out, mode):
     assert server.process.returncode < 0
     if mode == "--crash-planned":
         assert [t["state"] for t in transactions()] == ["planned"], "missed the pre-payment window"
+    if mode == "--crash-staff":
+        assert [t["state"] for t in staff_transactions()] == ["planned"], "missed the pending staff move"
     assert [f.read_bytes() for f in files] == checkpoint, "autosave intervened before the crash"
     for attempt in (1, 2):
         (out / f"before-restart-{attempt}.log").write_text("\n".join(server.lines))
@@ -749,7 +763,7 @@ if __name__ == "__main__":
     if "--regions" in args:
         i = args.index("--regions")
         del args[i:i + 2]
-    crash = next((a for a in args if a in ("--crash", "--crash-planned", "--crash-split")), None)
+    crash = next((a for a in args if a in ("--crash", "--crash-planned", "--crash-staff", "--crash-split")), None)
     if crash:
         args.remove(crash)
         if not regions:

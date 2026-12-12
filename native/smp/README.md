@@ -459,7 +459,8 @@ Compare the two runs with regions on and off. The `--crash` run kills its scratc
 an inventory transfer. It verifies that neither player file has changed since the checkpoint, then checks both
 inventories and balances after two restarts and repeated mail claims. Repeat with `--crash-planned` to interrupt
 settlement before payment. That run checks the journal at the point of failure and requires both original offers
-and balances to survive both restarts. Use `--crash-split` for a completed trade where only Steve logs out and
+and balances to survive both restarts. Run `--crash-staff` to kill the server during a pending staff transfer
+after the trade settles. The trade must stand and Steve must keep the torches. Use `--crash-split` for a completed trade where only Steve logs out and
 saves before the kill. Every crash run kills the server again after the first recovery, before a clean stop.
 The second login must restore the same inventories automatically, and repeated mail claims must add nothing.
 
