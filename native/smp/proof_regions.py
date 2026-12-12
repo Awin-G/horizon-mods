@@ -42,6 +42,7 @@ What the proof does not cover: `proof.py`'s own `/invsee`, `/vanish`, `/report` 
 predate the split and need staff-tools in the engine to be reconciled; this script does not run them.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -50,6 +51,7 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -173,17 +175,21 @@ def fill(server, c, stacks_used, item="minecraft:dirt"):
 def separate(server, steve, regions):
     """Steve far from Alex: a region each with regions on, the same steps either way."""
     if regions:
-        server.console(f"tp Steve {FAR} ~ {FAR}")
+        server.console(f"tp Steve {FAR} -60 {FAR}")
+        wait_until("Steve reaches the far region", lambda: proof.near(proof.where(steve)[1], [FAR, -60, FAR]))
         time.sleep(10)
         before = len(server.lines)
         server.console("tps")
         time.sleep(2)
-        print("tps:", *server.lines[before:][-12:], sep="\n  ")
+        samples = server.lines[before:]
+        print("tps:", *samples[-12:], sep="\n  ")
+        assert any("Regions: 2 " in line for line in samples), samples
+        assert sum("minecraft:overworld near " in line and "1 players" in line for line in samples) == 2, samples
 
 
 def restore_far(server, regions):
     if regions:
-        server.console(f"execute in minecraft:overworld run tp Steve {FAR} ~ {FAR}")
+        server.console(f"execute in minecraft:overworld run tp Steve {FAR} -60 {FAR}")
         time.sleep(8)
 
 
@@ -311,6 +317,7 @@ def menus(server, alex, steve, data, bal):
     wait_until("the diamonds in the /sell menu", lambda: shown(steve.menu(), 54) == {"diamond": 4}, 20)
     steve.run("close")
     expect(steve, {}, "the diamonds sold")
+    wait_until("server confirms the diamond sale", lambda: sum(a["kind"] == "sell 4 minecraft:diamond" for a in audit_lines(data)) > kept_before + paid, 20)
     coins = sale(data, "sell", 4, "minecraft:diamond")
     assert coins > 0
     bal["Steve"] += coins
@@ -464,6 +471,7 @@ def trades_across(server, alex, steve, bal):
     assert (balance(alex), balance(steve)) == (bal["Alex"], bal["Steve"]), "no coins moved"
     assert alex.menu().get(45, {}).get("item") == "minecraft:lime_stained_glass_pane", "confirmations cleared"
     assert alex.menu() and steve.menu(), "the trade stays open"
+    assert steve.menu().get(proof.THEIR_FIRST, {}).get("item") == "minecraft:diamond", "refund removed Alex's offer"
     server.console("clear Steve minecraft:dirt")
     expect(steve, {"emerald": 5}, "Steve's dirt cleared")
     steve.click(steve.slot_of("minecraft:emerald"))
@@ -572,12 +580,75 @@ def check_audit(data, bal, uuids):
     return {"balances": final, "audit": kinds}
 
 
-def run(engine, ctl, resources, out, regions=True):
+def offline_uuid(name):
+    return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3))
+
+
+def crash_restart(server, alex, steve, out):
+    """Kill the dedicated server after two moves but before its next player save, then recover twice."""
+    server.console("give Alex minecraft:diamond 10")
+    server.console("give Steve minecraft:emerald 5")
+    server.console("give Steve minecraft:torch 7")
+    expect(alex, {"diamond": 10}, "Alex before the checkpoint")
+    expect(steve, {"emerald": 5, "torch": 7}, "Steve before the checkpoint")
+    start = len(server.lines)
+    server.console("save-all flush")
+    wait_until("checkpoint", lambda: any("Saved the game" in line for line in server.lines[start:]))
+    files = [server.folder / "world" / "players" / "data" / f"{offline_uuid(name)}.dat"
+             for name in ("Alex", "Steve")]
+    assert len(files) == 2 and all(f.is_file() for f in files), files
+    checkpoint = [f.read_bytes() for f in files]
+    proof.open_trade(alex, steve)
+    alex.click(alex.slot_of("minecraft:diamond"))
+    steve.click(steve.slot_of("minecraft:emerald"))
+    steve.say("/trade money 35")
+    alex.click(proof.CONFIRM)
+    steve.click(proof.CONFIRM)
+    expect(alex, {"emerald": 5}, "trade received by Alex")
+    expect(steve, {"diamond": 10, "torch": 7}, "trade received by Steve")
+    tell(alex, "/invsee Steve")
+    menu = menu_of(alex, "Steve's inventory")
+    torch = next(i for i, e in menu.items() if i < 36 and e["item"] == "minecraft:torch")
+    alex.click(300 + torch)
+    expected = ({"emerald": 5, "torch": 7}, {"diamond": 10})
+    clients = (alex, steve)
+    for c, items in zip(clients, expected):
+        expect(c, items, "staff transfer complete")
+    server.process.kill()
+    server.process.wait(30)
+    assert server.process.returncode < 0
+    assert [f.read_bytes() for f in files] == checkpoint, "autosave intervened before the crash"
+    for attempt in (1, 2):
+        (out / f"before-restart-{attempt}.log").write_text("\n".join(server.lines))
+        for c in clients:
+            c.quit()
+        server.start()
+        for c in clients:
+            c.join(server.port)
+        for c, items in zip(clients, expected):
+            c.say("/ah claim")
+            expect(c, items, f"{c.name} after restart {attempt}")
+        assert (balance(alex), balance(steve)) == (985, 515), "trade must charge once"
+        for c in clients:
+            c.say("/ah claim")
+        for c, items in zip(clients, expected):
+            expect(c, items, "repeated claim must not duplicate")
+            c.quit()
+        server.stop()
+        assert server.process.returncode == 0
+    print(json.dumps({"proof": "crash-restart", "restarts": 2, "ok": True}))
+
+
+def run(engine, ctl, resources, out, regions=True, crash=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="smp-regions-", dir=os.environ.get("TMPDIR")))
     port = free_port()
-    server = Server(Path(engine), resources, root / "server", port, {"max-players": "4"})
+    flat = {"biome": "minecraft:plains", "layers": [
+        {"block": "minecraft:bedrock", "height": 1}, {"block": "minecraft:dirt", "height": 2},
+        {"block": "minecraft:grass_block", "height": 1}]}
+    server = Server(Path(engine), resources, root / "server", port, {
+        "max-players": "4", "server-ip": "127.0.0.1", "generator-settings": json.dumps(flat)})
     if regions:
         server.env["HORIZON_REGIONS"] = "1"
         server.env["HORIZON_PARALLEL_TICK"] = "1"
@@ -590,9 +661,13 @@ def run(engine, ctl, resources, out, regions=True):
         data.mkdir(parents=True)
         (data / "config.json").write_text(json.dumps({"presence": {"daily_reward": 0, "reward_after_minutes": 0},
                                                       "starting_balance": 0,
-                                                      "places": {"warmup_seconds": 2, "cooldown_seconds": 0},
+                                                      "places": {"warmup_seconds": 2, "cooldown_seconds": 0, "rtp_cooldown_seconds": 300},
                                                       "market": {"dynamic": {"enabled": False}},
                                                       "casino": {"float": 0}}))
+        # Returning players keep their spawn. A first join would spend the /rtp cooldown.
+        played = {offline_uuid(name): 60
+                  for name in ("Alex", "Steve")}
+        (data / "places.json").write_text(json.dumps({"played": played}))
         server.start()
         for line in ("difficulty peaceful", "gamerule spawn_monsters false", "kill @e[type=minecraft:slime]"):
             server.console(line)
@@ -606,6 +681,8 @@ def run(engine, ctl, resources, out, regions=True):
             "staff-tools isn't in the engine", results["staff_tools"])
         separate(server, steve, regions)
         results["money"] = money(server, alex, steve, bal)
+        if crash:
+            return crash_restart(server, alex, steve, out)
         results["menus"] = menus(server, alex, steve, data, bal)
         results["rtp"] = rtp(server, alex, steve, data, regions)
         results["invsee"] = invsee_online(server, alex, steve)
@@ -644,5 +721,10 @@ if __name__ == "__main__":
     if "--regions" in args:
         i = args.index("--regions")
         del args[i:i + 2]
+    crash = "--crash" in args
+    if crash:
+        args.remove("--crash")
+        if not regions:
+            raise SystemExit("--crash requires regions on")
     engine, ctl, resources, out = args
-    run(engine, ctl, resources, out, regions)
+    run(engine, ctl, resources, out, regions, crash)

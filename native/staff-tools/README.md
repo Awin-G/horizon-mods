@@ -22,13 +22,11 @@ with operator levels, and with a permission handler such as `permissions` when o
 
 Social spy shows what a player typed, even when another mod (a mute) then refuses it.
 
-**With regions on.** With `[regions] enabled = true` each region ticks on its own thread, and an `/invsee` or
-`/endersee` menu opens in the operator's region while the target is read in theirs; a move between regions is a
-take where the stack is and a give where it goes, with a give back when the second is refused, so the stack is
-never in two inventories. A stack whose move never lands (its player left) is given back where it can and
-written `invsee-lost` in `staff.log` where nothing took it back. Needs an engine with `schedule_entity_task`,
-`server_take_inventory_stack` and `server_give_inventory_stack` (horizon#16273); the `[native] horizon` pin
-stays where 0.1.0 left it until that lands.
+**With regions on.** The operator opens `/invsee` or `/endersee` in their region. Staff-tools reads the
+target inventory in the target's region. Before moving a stack between regions, it records the move in
+`owed.json`. It saves receipts with the player inventories and uses them at restart to identify outstanding
+deliveries. If a player has no room or has left, the stack waits until they return with space. Keep
+`owed.json` with the world and player files in backups. Check the server log for unresolved recovery errors.
 
 **Rank protection.** You can freeze, unfreeze, invsee, endersee or purge only a player whose rank is strictly below
 yours. With the `permissions` mod, the rank is `permissions.weight`: the highest weight of the player's roles, or,

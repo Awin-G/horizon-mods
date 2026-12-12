@@ -578,6 +578,15 @@ impl Economy {
         Ok(())
     }
 
+    /// Drain any older snapshot so it cannot overwrite the payment after this returns.
+    pub fn commit_trade(&mut self) -> Result<(), String> {
+        super::smp_store::wait_for(&self.path);
+        super::smp_store::write_json(&self.path, &self.accounts)?;
+        self.dirty = false;
+        self.audit.sync();
+        Ok(())
+    }
+
     pub fn balance(&self, uuid: u128) -> i64 {
         self.accounts
             .accounts

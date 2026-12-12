@@ -20,6 +20,7 @@ mod ping_glue;
 mod smp_chat;
 mod swap;
 pub mod text;
+mod txlog;
 
 use host::Game;
 use mod_api::{
@@ -388,13 +389,21 @@ impl Hooks for Mod {
         cancel(canceled && !event.cancelled)
     }
 
-    /// A player joined: a newcomer or a player with no spawn point starts at a random spot.
+    /// The world is open and nobody is on: what a kill left in flight between two regions (a trade whose offers
+    /// were out of their inventories) is settled from the players' saved files, before anyone can join.
+    fn server_started(&self, host: &mut dyn ServerHost, _event: &mut mod_api::ServerStartedEvent) {
+        glue::recover(&mut Game::new(host));
+    }
+
+    /// A player joined: a newcomer or a player with no spawn point starts at a random spot, and a trade that a
+    /// region's reset left half done is made right in their region.
     fn player_logged_in(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut mod_api::PlayerLoggedInEvent<'_>,
     ) {
         glue::spawn_news(event.player, "join");
+        glue::joined(&mut Game::new(host), event.player);
     }
 
     /// A player left: an open `/sell` menu of theirs is settled.

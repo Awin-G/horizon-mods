@@ -31,6 +31,7 @@ mod staffmode;
 mod state;
 mod store;
 mod text;
+mod txlog;
 mod vanish;
 
 use mod_api::{
@@ -123,6 +124,9 @@ impl Hooks for Mod {
     /// The mod runs on dedicated servers only.
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut mod_api::ServerStartedEvent) {
         state::set(event.dedicated.then(|| load(host)));
+        if event.dedicated {
+            invsee_glue::recover(host);
+        }
     }
 
     fn world_lifecycle(
@@ -397,13 +401,9 @@ impl Hooks for Mod {
             .iter()
             .map(|p| p.uuid())
             .collect();
-        let hidden: Vec<u128> = state::with(|s| {
-            online
-                .into_iter()
-                .filter(|u| s.vanished(*u))
-                .collect()
-        })
-        .unwrap_or_default();
+        let hidden: Vec<u128> =
+            state::with(|s| online.into_iter().filter(|u| s.vanished(*u)).collect())
+                .unwrap_or_default();
         if !hidden.is_empty() {
             let count = i32::try_from(hidden.len()).unwrap_or(i32::MAX);
             event.online = event.online.saturating_sub(count).max(0);
@@ -891,7 +891,8 @@ mod tests {
         // A nether portal they stood in.
         teleported("nether_portal", "minecraft:overworld", [40.0, 70.0, 5.0]);
         actions::pull_back(&mut host);
-        let back = "execute in minecraft:the_nether run tp 00000000-0000-0000-0000-000000000002 5 80 6";
+        let back =
+            "execute in minecraft:the_nether run tp 00000000-0000-0000-0000-000000000002 5 80 6";
         assert_eq!(host.commands.ran, [back]);
         // Nobody else is held.
         let mut event = mod_api::PlayerTeleportCauseEvent {
@@ -907,4 +908,3 @@ mod tests {
         state::set(None);
     }
 }
-

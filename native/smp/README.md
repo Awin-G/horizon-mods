@@ -447,6 +447,7 @@ mkdir mods-under-proof && cp -r native/smp native/staff-tools mods-under-proof/
 horizon-launcher native-build mods-under-proof --server-output ./proof-engine --trust-native-code
 python3 native/smp/proof_regions.py ./proof-engine/horizon-engine /path/to/horizon-ctl /path/to/resources ./proof-out
 python3 native/smp/proof_regions.py ./proof-engine/horizon-engine /path/to/horizon-ctl /path/to/resources ./proof-out-off --regions off
+python3 native/smp/proof_regions.py ./proof-engine/horizon-engine /path/to/horizon-ctl /path/to/resources ./proof-crash --crash
 ```
 
 `horizon-ctl` needs a `horizon-client` beside it and `resources` is the prepared game files. Both mods' `[native]
@@ -454,7 +455,9 @@ horizon` pin must name an engine with `schedule_entity_task`, `server_take_inven
 `server_give_inventory_stack` (horizon#16273); `./proof-engine` must not exist yet. The script runs the server and
 two clients in fresh temporary folders (`TMPDIR` if set), checks every inventory whole, `audit.log`, `economy.json`
 and staff-tools' `staff.log`, and prints one JSON report; `proof-out/` keeps `server.log`, `audit.log` and `staff.log`.
-Run it once with regions on and once with `--regions off`: the mods' answers must be the same.
+Compare the two runs with regions on and off. The `--crash` run kills its scratch server after a paid trade and
+an inventory transfer. It verifies that neither player file has changed since the checkpoint, then checks both
+inventories and balances after two restarts and repeated mail claims.
 
 ## With regions on
 
@@ -463,9 +466,10 @@ and a hook runs in the game that holds its player. What the mod reads of another
 and what it sends them (chat, action bar, Tab list, sidebar, nickname) works from every game. What is theirs (inventory,
 menus, sleep count) is done in their region through `schedule_entity_task` (`src/far.rs`):
 
-- `/trade`: each menu opens and refreshes in its player's region, each offer is checked there, and a swap between
-  regions is take, take, give, give with give-backs (`trade_lost` in `audit.log` for a stack nothing could take back,
-  including one whose swap step never ran because its player left).
+- Each player confirms `/trade` in their own region. The server journals both offers in `economy.json` before
+  taking items. The payment and the decision to exchange the offers share one write. Recovery compares the
+  journal with receipts saved alongside each inventory. Check `/ah claim` if an item could not be delivered.
+  Keep the world, player files and mod data together when taking or restoring a backup.
 - `/invsee` and `/endersee` are staff-tools' now (see above); that mod does the same across regions.
 - Open `/shop`, `/market`, `/ah` and casino menus of players in other regions are updated and closed there; the ping
   sound, the sleep count and the charts a player carries are done where they are.

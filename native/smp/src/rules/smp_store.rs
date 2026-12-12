@@ -173,7 +173,7 @@ static WRITER: Writer = Writer {
 
 /// Returns once `path` holds its last save: the one being written is done,
 /// the one waiting is written here.
-fn wait_for(path: &Path) {
+pub(super) fn wait_for(path: &Path) {
     let mut q = WRITER.queue.lock().unwrap_or_else(|e| e.into_inner());
     while q.writing.as_deref() == Some(path) {
         q = WRITER.changed.wait(q).unwrap_or_else(|e| e.into_inner());

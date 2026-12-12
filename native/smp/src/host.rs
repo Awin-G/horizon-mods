@@ -1,6 +1,7 @@
 //! The SMP's view of the server: what the game's own helpers gave the old bundle (`game.native_tell`,
 //! `native_open_menu`...), written once over the mod API's `ServerHost`, so the SMP's logic keeps its shape.
 
+use crate::txlog;
 use mod_api::{ItemStack, PlayerRef, ServerHost, Text};
 use std::path::PathBuf;
 
@@ -572,11 +573,15 @@ impl Game<'_> {
     /// slot still holds the stack offered and that `incoming` will fit once the offer is out, then takes the offer
     /// out of the inventory, in one transaction. The offer is the caller's to hand on or give back
     /// ([`Self::native_put_stacks`]); `incoming` is only checked.
+    ///
+    /// The stacks leave and the player's save marks them in the same transaction (`parcel`, [`txlog::OUT`]): a
+    /// saved file with the mark is a file without the stacks, and one without it still holds them.
     pub fn native_take_offer(
         &mut self,
         uuid: u128,
         offer: &[(usize, ItemStack)],
         incoming: &[ItemStack],
+        parcel: &str,
     ) -> Result<(), String> {
         use mod_api::HostTransaction;
         let player = self.pref(uuid).ok_or("the player is not here")?;
@@ -606,27 +611,144 @@ impl Game<'_> {
                 return Err("the player has no room".into());
             }
         }
-        self.h
-            .transaction(|host, _| write_slots(host, player, &before, after))
+        self.h.transaction(|host, _| {
+            write_slots(host, player, &before, after)?;
+            mark(host, player, parcel, txlog::OUT)
+        })
     }
 
     /// Puts `stacks` into one player's main inventory (the game that holds them), every one whole or none: the
-    /// second half of a swap, or an offer given back to the slots it left.
-    pub fn native_put_stacks(&mut self, uuid: u128, stacks: &[ItemStack]) -> Result<(), String> {
+    /// second half of a swap, or an offer given back to the slots it left. The save is marked in the same
+    /// transaction (`parcel`, [`txlog::IN`]).
+    pub fn native_put_stacks(
+        &mut self,
+        uuid: u128,
+        stacks: &[ItemStack],
+        parcel: &str,
+        original: Option<&[txlog::Item]>,
+    ) -> Result<(), String> {
         use mod_api::HostTransaction;
         let player = self.pref(uuid).ok_or("the player is not here")?;
         let before = self
             .native_player_stacks(uuid)
             .ok_or("the player is on another region")?;
         let mut after = before.clone();
-        for stack in stacks {
+        for (i, stack) in stacks.iter().enumerate() {
+            if let Some(slot) = original
+                .and_then(|entries| entries.get(i))
+                .and_then(|entry| entry.slot)
+                && (slot as usize) < MAIN
+                && let Some(cell) = after.get_mut(slot as usize)
+                && cell.is_none()
+            {
+                *cell = Some(stack.clone());
+                continue;
+            }
             let max = self.h.max_stack_size(stack.item()).unwrap_or(64);
             if insert(&mut after, stack, max, 0..MAIN, 0..MAIN) != stack.count() {
                 return Err("the player has no room".into());
             }
         }
-        self.h
-            .transaction(|host, _| write_slots(host, player, &before, after))
+        self.h.transaction(|host, _| {
+            write_slots(host, player, &before, after)?;
+            mark(host, player, parcel, txlog::IN)
+        })
+    }
+}
+
+/// The mark of `parcel` added to a player's persistent data (`NeoForgeData`), beside whatever else is there.
+fn mark(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    parcel: &str,
+    flag: u8,
+) -> Result<(), String> {
+    let data = player.persistent_data(&*host).unwrap_or_default();
+    player
+        .set_persistent_data(host, txlog::with_flag(&data, TX_NS, parcel, flag))
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The name of this mod's marks in a player's persistent data.
+pub const TX_NS: &str = "smp_tx";
+
+/// Where a player is, for work that must run where their inventory is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locate {
+    /// This game holds them.
+    Here,
+    /// On the server, in another region's game.
+    Elsewhere,
+    /// Not on the server: their saved file is all there is.
+    Offline,
+}
+
+impl Game<'_> {
+    pub fn locate(&self, uuid: u128) -> Locate {
+        if self.holds(uuid) {
+            Locate::Here
+        } else if self.is_online(uuid) {
+            Locate::Elsewhere
+        } else {
+            Locate::Offline
+        }
+    }
+
+    /// The marks of `parcel` on a player this game holds, as their inventory is now (not as it was last saved).
+    pub fn native_marks(&self, uuid: u128, parcel: &str) -> Option<u8> {
+        let data = self.pref(uuid)?.persistent_data(&*self.h)?;
+        Some(txlog::flags_in(&data, TX_NS, parcel))
+    }
+
+    /// The marks of `parcel` in a player's saved file (an online player's as of their last save): None when
+    /// there is no file or it can't be read.
+    pub fn native_saved_marks(&self, uuid: u128, parcel: &str) -> Option<u8> {
+        let file = self.h.offline_player_data(uuid)?;
+        Some(txlog::flags_in_file(&file, TX_NS, parcel))
+    }
+
+    /// Takes the marks of parcels `listed` refuses off a player this game holds: those moves are over.
+    pub fn native_clean_marks(&mut self, uuid: u128, listed: impl Fn(&str) -> bool) {
+        let Some(player) = self.pref(uuid) else {
+            return;
+        };
+        let Some(data) = player.persistent_data(&*self.h) else {
+            return;
+        };
+        if let Some(cleaned) = txlog::without_stale(&data, TX_NS, listed) {
+            let _ = player.set_persistent_data(self.h, cleaned);
+        }
+    }
+
+    /// Recovery always uses the recorded slot. Searching for a matching stack on retry
+    /// could take a second identical stack after a crash during recovery.
+    pub fn native_file_take(
+        &mut self,
+        uuid: u128,
+        slots: &[txlog::Item],
+        stacks: &[ItemStack],
+        retry: bool,
+    ) -> Result<(), String> {
+        use mod_api::PlayerInventoryKind::Player;
+        let snapshot = self
+            .h
+            .server_player_inventory(uuid, Player)
+            .map_err(|e| e.to_string())?;
+        let mut take = Vec::new();
+        for (entry, stack) in slots.iter().zip(stacks) {
+            let slot = entry.slot.ok_or("no saved slot")?;
+            match snapshot.slots.get(slot as usize) {
+                Some(Some(actual)) if actual == stack => take.push((slot, stack)),
+                Some(None) if retry => (),
+                _ => return Err(format!("saved slot {slot} does not match the offer")),
+            }
+        }
+        for (slot, stack) in take {
+            self.h
+                .server_take_inventory_stack(uuid, Player, slot, stack)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 }
 
