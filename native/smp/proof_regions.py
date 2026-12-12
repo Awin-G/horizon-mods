@@ -1,6 +1,6 @@
 """The SMP and staff-tools between players in different regions, on a real dedicated server.
 
-    python3 proof_regions.py ENGINE CTL RESOURCES OUT [--regions on|off]
+    python3 proof_regions.py ENGINE CTL RESOURCES OUT [--regions on|off] [--crash|--crash-planned|--crash-split]
 
 ENGINE is a dedicated-server engine built with BOTH mods, because `/invsee` and `/endersee` are staff-tools' since the
 SMP's 0.38.0 and the SMP no longer registers them: put copies of `native/smp` and `native/staff-tools` in one folder
@@ -87,12 +87,12 @@ def staff_rows(server):
 
 # ---- waiting and reading the clients ----------------------------------------------------------------------------------
 
-def wait_until(what, test, seconds=30):
+def wait_until(what, test, seconds=30, interval=0.5):
     end = time.time() + seconds
     while time.time() < end:
         if test():
             return
-        time.sleep(0.5)
+        time.sleep(interval)
     raise AssertionError(f"timed out waiting for {what}")
 
 
@@ -584,8 +584,8 @@ def offline_uuid(name):
     return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3))
 
 
-def crash_restart(server, alex, steve, out):
-    """Kill the dedicated server after two moves but before its next player save, then recover twice."""
+def crash_restart(server, alex, steve, out, mode):
+    """Kill the server before payment or after delivery, then recover twice."""
     server.console("give Alex minecraft:diamond 10")
     server.console("give Steve minecraft:emerald 5")
     server.console("give Steve minecraft:torch 7")
@@ -603,40 +603,68 @@ def crash_restart(server, alex, steve, out):
     steve.click(steve.slot_of("minecraft:emerald"))
     steve.say("/trade money 35")
     alex.click(proof.CONFIRM)
-    steve.click(proof.CONFIRM)
-    expect(alex, {"emerald": 5}, "trade received by Alex")
-    expect(steve, {"diamond": 10, "torch": 7}, "trade received by Steve")
-    tell(alex, "/invsee Steve")
-    menu = menu_of(alex, "Steve's inventory")
-    torch = next(i for i, e in menu.items() if i < 36 and e["item"] == "minecraft:torch")
-    alex.click(300 + torch)
-    expected = ({"emerald": 5, "torch": 7}, {"diamond": 10})
     clients = (alex, steve)
-    for c, items in zip(clients, expected):
-        expect(c, items, "staff transfer complete")
+    if mode == "--crash-planned":
+        # click() normally waits a second, longer than the entire settlement.
+        economy = server.folder / "world" / "horizon-smp" / "economy.json"
+
+        def transactions():
+            return json.loads(economy.read_text()).get("ext", {}).get("trades", {}).get("txs", [])
+
+        steve.run("click-slot", proof.CONFIRM)
+        wait_until("trade journal", transactions, seconds=5, interval=0.002)
+        expected = ({"diamond": 10}, {"emerald": 5, "torch": 7})
+        balances = (950, 550)
+    else:
+        balances = (985, 515)
+        steve.click(proof.CONFIRM)
+        expect(alex, {"emerald": 5}, "trade received by Alex")
+        expect(steve, {"diamond": 10, "torch": 7}, "trade received by Steve")
+        tell(alex, "/invsee Steve")
+        menu = menu_of(alex, "Steve's inventory")
+        torch = next(i for i, e in menu.items() if i < 36 and e["item"] == "minecraft:torch")
+        alex.click(300 + torch)
+        expected = ({"emerald": 5, "torch": 7}, {"diamond": 10})
+        for c, items in zip(clients, expected):
+            expect(c, items, "staff transfer complete")
+    if mode == "--crash-split":
+        steve.quit()
+        wait_until("Steve's logout save", lambda: files[1].read_bytes() != checkpoint[1])
+        checkpoint[1] = files[1].read_bytes()
     server.process.kill()
     server.process.wait(30)
     assert server.process.returncode < 0
+    if mode == "--crash-planned":
+        assert [t["state"] for t in transactions()] == ["planned"], "missed the pre-payment window"
     assert [f.read_bytes() for f in files] == checkpoint, "autosave intervened before the crash"
     for attempt in (1, 2):
         (out / f"before-restart-{attempt}.log").write_text("\n".join(server.lines))
         for c in clients:
             c.quit()
         server.start()
+        recovered = [f.read_bytes() for f in files]
         for c in clients:
             c.join(server.port)
         for c, items in zip(clients, expected):
-            c.say("/ah claim")
             expect(c, items, f"{c.name} after restart {attempt}")
-        assert (balance(alex), balance(steve)) == (985, 515), "trade must charge once"
+        assert (balance(alex), balance(steve)) == balances, "wrong settlement after recovery"
+        if attempt == 1:
+            # No graceful save between recoveries. Only a durable receipt may
+            # retire a delivery, even when the first recovery looked successful.
+            server.process.kill()
+            server.process.wait(30)
+            assert server.process.returncode < 0
+            assert [f.read_bytes() for f in files] == recovered, "autosave intervened during recovery"
+            continue
         for c in clients:
+            c.say("/ah claim")
             c.say("/ah claim")
         for c, items in zip(clients, expected):
             expect(c, items, "repeated claim must not duplicate")
             c.quit()
         server.stop()
         assert server.process.returncode == 0
-    print(json.dumps({"proof": "crash-restart", "restarts": 2, "ok": True}))
+    print(json.dumps({"proof": "crash-restart", "mode": mode, "restarts": 2, "ok": True}))
 
 
 def run(engine, ctl, resources, out, regions=True, crash=False):
@@ -682,7 +710,7 @@ def run(engine, ctl, resources, out, regions=True, crash=False):
         separate(server, steve, regions)
         results["money"] = money(server, alex, steve, bal)
         if crash:
-            return crash_restart(server, alex, steve, out)
+            return crash_restart(server, alex, steve, out, crash)
         results["menus"] = menus(server, alex, steve, data, bal)
         results["rtp"] = rtp(server, alex, steve, data, regions)
         results["invsee"] = invsee_online(server, alex, steve)
@@ -721,10 +749,10 @@ if __name__ == "__main__":
     if "--regions" in args:
         i = args.index("--regions")
         del args[i:i + 2]
-    crash = "--crash" in args
+    crash = next((a for a in args if a in ("--crash", "--crash-planned", "--crash-split")), None)
     if crash:
-        args.remove("--crash")
+        args.remove(crash)
         if not regions:
-            raise SystemExit("--crash requires regions on")
+            raise SystemExit(f"{crash} requires regions on")
     engine, ctl, resources, out = args
     run(engine, ctl, resources, out, regions, crash)

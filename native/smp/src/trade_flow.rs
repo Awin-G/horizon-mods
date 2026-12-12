@@ -677,8 +677,7 @@ pub(super) fn confirm_saved(game: &Game<'_>, smp: &mut Smp) {
 
 /// The world has opened and nobody is on: whatever a kill left in the journal is settled from the players' saved
 /// files, which are all there is. A trade that was only planned is voided; one that was paid is finished:
-/// a parcel the source's file still holds is taken out of it, and one the destination's file lacks goes to their
-/// mail. Everything is decided by the marks in the files and written to the disk before this returns.
+/// recover missing withdrawals from disk and retain outstanding deliveries for the owner's next login.
 pub(super) fn recover(game: &mut Game<'_>) {
     let Some(dir) = game.native_world_dir() else {
         return;
@@ -725,24 +724,17 @@ pub(super) fn recover(game: &mut Game<'_>) {
                 continue;
             }
             match (plan.keep_for, plan.done) {
-                (Some(place), _) => {
-                    if let Some(owner) = place.id() {
-                        mail(
-                            game,
-                            &tx.id,
-                            p,
-                            owner,
-                            "the server stopped during the trade",
-                        );
-                        if decided == txlog::State::Paid {
-                            let mut guard = state(dir.join(smp_store::DIR));
-                            let j = &mut guard.as_mut().expect("opened").journal;
-                            if j.parcel(&tx.id, &p.id).is_some_and(|(_, q)| q.mailed) {
-                                j.done(&tx.id, &p.id, "mailed");
-                            }
-                        }
-                    }
+                (Some(place), _) if decided == txlog::State::Paid => {
+                    // The source file is settled. Keep the destination obligation until
+                    // its player file has the matching receipt, even through another kill
+                    // immediately after login. A mail claim alone is not a player save.
+                    let mut guard = state(dir.join(smp_store::DIR));
+                    let j = &mut guard.as_mut().expect("opened").journal;
+                    j.owe(&tx.id, &p.id, place);
                 }
+                // A refund with OUT but no IN is still due. Leave the decision
+                // Aborted for both parcels. The owner receives it at join.
+                (Some(_), _) => {}
                 (None, Some(how)) => end(game, &tx.id, &p.id, how),
                 (None, None) => {}
             }

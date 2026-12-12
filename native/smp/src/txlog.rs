@@ -378,8 +378,7 @@ impl Journal {
     }
 
     /// The stacks of a parcel are owed to `to`, taken from nowhere: they wait in the journal until `to` is on
-    /// with room. (Staff-tools only: it has no mail.)
-    #[allow(dead_code)]
+    /// with room. Only use this for paid trades, since the decision applies to both parcels.
     pub fn owe(&mut self, tx: &str, parcel: &str, to: Place) {
         if let Some(t) = self.txs.iter_mut().find(|t| t.id == tx)
             && let Some(p) = t.parcels.iter_mut().find(|p| p.id == parcel)

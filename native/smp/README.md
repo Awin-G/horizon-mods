@@ -457,7 +457,11 @@ two clients in fresh temporary folders (`TMPDIR` if set), checks every inventory
 and staff-tools' `staff.log`, and prints one JSON report; `proof-out/` keeps `server.log`, `audit.log` and `staff.log`.
 Compare the two runs with regions on and off. The `--crash` run kills its scratch server after a paid trade and
 an inventory transfer. It verifies that neither player file has changed since the checkpoint, then checks both
-inventories and balances after two restarts and repeated mail claims.
+inventories and balances after two restarts and repeated mail claims. Repeat with `--crash-planned` to interrupt
+settlement before payment. That run checks the journal at the point of failure and requires both original offers
+and balances to survive both restarts. Use `--crash-split` for a completed trade where only Steve logs out and
+saves before the kill. Every crash run kills the server again after the first recovery, before a clean stop.
+The second login must restore the same inventories automatically, and repeated mail claims must add nothing.
 
 ## With regions on
 
@@ -468,7 +472,8 @@ menus, sleep count) is done in their region through `schedule_entity_task` (`src
 
 - Each player confirms `/trade` in their own region. The server journals both offers in `economy.json` before
   taking items. The payment and the decision to exchange the offers share one write. Recovery compares the
-  journal with receipts saved alongside each inventory. Check `/ah claim` if an item could not be delivered.
+  journal with receipts saved alongside each inventory. After a restart, outstanding items return automatically
+  on login. Check `/ah claim` if the inventory was full or the player disconnected during delivery.
   Keep the world, player files and mod data together when taking or restoring a backup.
 - `/invsee` and `/endersee` are staff-tools' now (see above); that mod does the same across regions.
 - Open `/shop`, `/market`, `/ah` and casino menus of players in other regions are updated and closed there; the ping

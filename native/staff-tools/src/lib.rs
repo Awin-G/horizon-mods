@@ -138,7 +138,7 @@ impl Hooks for Mod {
             event.phase,
             mod_api::WorldPhase::WorldCloseFinal | mod_api::WorldPhase::WorldCloseFailed
         ) {
-            // A stack still in flight is written down (invsee-lost) before the state goes.
+            // Finalize waiting moves while their journal is still open.
             far::clear(host);
             state::set(None);
         }
