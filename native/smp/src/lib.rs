@@ -9,6 +9,7 @@ pub mod host;
 mod util;
 pub(crate) use mod_api::profiling as spans;
 pub(crate) use util::now_ms;
+mod border_glue;
 mod casino_glue;
 mod claims_glue;
 mod command_line;
@@ -70,19 +71,28 @@ impl Hooks for Mod {
     /// The SMP's commands in every player's command tree.
     fn register_commands(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut mod_api::RegisterCommandsEvent<'_>,
     ) {
         command_line::registered(event.commands);
+        // A command that does nothing here isn't offered by the chat box.
+        let off = glue::disabled_words(host);
+        event
+            .commands
+            .retain(|c| !command_line::is_one_of(&c.usage, &off));
     }
 
     /// The commands a permission node decides.
     fn register_node_commands(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut mod_api::RegisterNodeCommandsEvent<'_>,
     ) {
         command_line::registered_nodes(event.commands);
+        let off = glue::disabled_words(host);
+        event
+            .commands
+            .retain(|c| !command_line::is_one_of(&c.command.usage, &off));
     }
 
     /// A command a player typed, the SMP's own when it is one.
@@ -182,8 +192,14 @@ impl Hooks for Mod {
 
     /// A click in a menu a mod opened: the SMP's, when it is one.
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut mod_api::MenuClickedEvent) {
-        let (uuid, window, slot, mode) = (event.uuid, event.window, event.slot, event.mode);
-        glue::menu_clicked(&mut Game::new(host), uuid, window, slot, mode);
+        let (uuid, window, slot, button, mode) = (
+            event.uuid,
+            event.window,
+            event.slot,
+            event.button,
+            event.mode,
+        );
+        glue::menu_clicked(&mut Game::new(host), uuid, window, slot, button, mode);
     }
 
     /// A menu a mod opened closed: a trade's ends, nothing moved.
@@ -406,6 +422,30 @@ impl Hooks for Mod {
         glue::joined(&mut Game::new(host), event.player);
     }
 
+    /// A player who joined is about to be placed: a newcomer is placed at a random spot, not at the world spawn.
+    fn player_spawn_location(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerSpawnLocationEvent<'_>,
+    ) {
+        glue::place_join(
+            &mut Game::new(host),
+            event.player,
+            event.level,
+            event.position,
+        );
+    }
+
+    /// A newcomer the join hook placed, whose chunk is not checked yet (or whose spoiled spot is being
+    /// replaced): the tree that spoiled it must not suffocate them meanwhile.
+    fn entity_invulnerability_check(
+        &self,
+        _level: mod_api::LevelSide,
+        event: &mut mod_api::EntityInvulnerabilityCheckEvent<'_>,
+    ) {
+        glue::settling_hurt(event);
+    }
+
     /// A player left: an open `/sell` menu of theirs is settled.
     fn player_logged_out(
         &self,
@@ -413,6 +453,11 @@ impl Hooks for Mod {
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
         glue::player_left(event.player);
+    }
+
+    /// A player died: `/back` goes where they died, even when they respawn before the SMP's next look.
+    fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
+        glue::player_died(&Game::new(host), event.player);
     }
 
     /// A player respawned: a newcomer or a player with no spawn point starts at a random spot.

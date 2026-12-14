@@ -21,12 +21,12 @@ header and footer).
 | `/eco give <player> <amount> <reason>`, `/money give ...` | `smp.eco`: makes money for a player (an event prize, a bug refund); everyone reads it with the reason, and the audit log keeps it |
 | `/eco take <player> <amount> [reason]`, `/money take ...` | `smp.eco`: takes a cheat's gains out of the game, logged with the reason |
 | `/eco stats` | the money supply and where it sits, what the server made and destroyed today, how evenly money is spread |
-| `/ah` | the auction house: a chest menu of listings by category, cheapest a unit first; click one to buy it or bid; your listings (click to take one back) and your mail |
+| `/ah` | the auction house: a chest menu that opens on every listing. The bottom bar has a category filter and a sort (cheapest, most expensive, newest, oldest, random): click for the next, right click for the one before. Click a listing to buy it or bid; your listings (click to take one back) and your mail are in the bar too. Holders of `smp.admin.auction` get a button on a listing's page that ends it, a bid paid back |
 | `/ah sell <price> [count]` | lists the stack in your hand (or part of it), whole (enchantments, name, contents...), at a fixed price, for `listing_hours` (48); listing is free |
 | `/ah auction <start> [hours]` | auctions the stack in your hand from a starting bid, for 1 to 24 hours (12) |
 | `/ah bid <listing> <amount>`, `/ah buy <listing>` | bids (the money is held until someone bids more or it ends), buys a fixed-price listing |
 | `/ah cancel <listing>`, `/ah claim`, `/ah search <words>`, `/ah mine`, `/ah mail` | takes back a listing nobody bid on (`smp.admin.auction`: anyone's); gives you your mail; the menu on a search, your listings, your mail |
-| `/shop` | the market as a chest menu: categories, a click buys one, a shift-click 64, a click on a stack of yours sells it, "Sell all" |
+| `/shop` | the same menu as `/market` |
 | `/market [item]` | the moving market as a chest menu: categories, each item's price, its move over 1 h and 24 h and its volume; an item's page buys or sells 1, 16 or 64, sells all you carry, and gives its price chart as a map |
 | `/worth [item]` | an item's price, the same to buy and to sell (the one in your hand without a name) |
 | `/sell` | an empty chest menu: click stacks of your inventory to put them in (click one in the menu to take it back). When you close it, the plain items the market buys are sold and everything else comes back to your inventory (dropped at your feet if it no longer fits; in your `/ah` mail if you left or the server stopped). `/sell` takes no arguments: `/sell all`, `/sell hand` and `/sell <item>` are gone |
@@ -41,16 +41,15 @@ header and footer).
 | `/casino help`, `/casino top`, `/casino stats` | every game's odds and house edge and the limits; today's biggest wins; what you bet, won and may still lose today |
 | `/coinflip accept <player>`, `/coinflip cancel`, `/coinflip list` | takes an offer (a fair coin decides, the winner gets both stakes), withdraws yours, lists those waiting that you may see: yours, those open to anyone and those named for you |
 | `/spawn` | to a safe spot within `places.spawn_radius` of the server's spawn; `/setspawn` (`smp.setspawn`) sets it where you stand |
-| `/home [name]`, `/sethome [name]`, `/delhome [name]`, `/homes` | your homes (`home` when unnamed): go, set or move one where you stand, delete, list |
+| `/home [name]`, `/sethome [name]`, `/delhome [name]`, `/homes` | your homes (`home` when unnamed): go, set or move one where you stand, delete, list (a line each: click one to go there) |
 | `/warp <name>`, `/warps` | to a warp, the list; `/setwarp <name>`, `/delwarp <name>` for `smp.warp.manage` |
 | `/tpa <player>`, `/tpaccept [player]`, `/tpdeny [player]` | asks to go to a player (60 s to answer); answers a request |
 | `/rtp`, `/wild` | to a random safe spot 500 to 10,000 blocks from the spawn, in the Overworld only; once every 10 seconds |
 | `/rules` | the server's rules |
 | `/back` | back to where you died, or where your last teleport took you from (warmup and cooldown as any teleport) |
-| `/afk` | marks you away from the keyboard until you move, turn or run a command |
 | `/playtime [player]` | how long you (or a player who is on) have played here |
 | `/claim`, `/claim info`, `/unclaim` | claims the chunk you stand in (all its height), says whose it is, frees it (`smp.claims.override`: anyone's) |
-| `/claim show` | draws the border of the chunk you stand in for 10 s, for you only: green yours or a trusting owner's, red someone else's, white free |
+| `/claim show` | toggles the border of the chunk you stand in, for you only and until you toggle it off: banners along its edge, green yours or a trusting owner's, red someone else's, white free |
 | `/claims` | your chunks, how many you may hold, and who you trust |
 | `/claims map` | the claimed chunks around you in the chat, 11 by 11 chunks with north up: `O` where you stand, `#` yours, `+` an owner who trusts you, `X` someone else's, `-` free |
 | `/pingsound`, `/pingsound on`, `/pingsound off` | whether you hear a ding when someone names you in chat or `/msg`s you; turns it on or off |
@@ -128,14 +127,14 @@ times a factor that supply and demand move as each trade happens. Every item bou
 2 and 50: a diamond moves 25 times faster per item than cobblestone, and any item reaches the floor within 10,000
 sold; `depth` overrides it per item). A trade of N is
 worth the area under that curve (`price / step × (e^(N × step) - 1)`), rounded up to whole coins when buying and down
-when selling: one diamond at 200 costs 201 and sells for 199, 64 cobblestone at 1 cost 65, and a sale walks back the
-exact path of the purchase. All trades together move an item at most `max_minute_move_percent` (5%) a minute from
-where it started that minute: past that, a purchase is cut short and a sale keeps the rest ("sell them in a
-minute"). The factor goes back to 1 with a half-life of `half_life_hours` (6) and stays within `min_factor` (0.2)
+when selling: with no spread, one diamond at 200 costs 201 and sells for 199, and a sale walks back the
+exact path of the purchase. Trading never stops: every item bought or sold trades, and the price keeps moving until it
+reaches the floor or the ceiling. The market asks `spread_percent` (20) over the mid price and pays that much under it, so
+what it asks is 50% more than what it pays. The factor goes back to 1 with a half-life of `half_life_hours` (6) and stays within `min_factor` (0.2)
 and `max_factor` (1.6), where the rest of a trade goes at that price. With no daily sale caps (since 0.33), the floor
 is what bounds a farm: selling one item without end takes its price down to a fifth of its base, where it stays while
 the selling goes on; a config with the old floor (0.6) gets 0.2 when it loads. There is no tax on trades (an older config's
-`tax_percent` is ignored): the receipt is the price ("Sold 3 diamond at 198 coins each: 595 coins."). Market purchases can be sold back immediately;
+`tax_percent` is ignored): the receipt is the price ("Sold 3 diamond at 159 coins each: 476 coins."). Market purchases can be sold back immediately;
 the former `round_trip_hours` setting and saved purchase receipts are ignored. (`max_trade_impact_percent` and
 `max_player_impact_percent` are no longer used: the curve and the
 minute's band do their work.) History: one point a minute for 24 hours and one an hour for 30 days (the mid price, the
@@ -146,17 +145,15 @@ activity ("Diamond supply up 40% today", sales against the day before's, at leas
 fixed prices of 0.23. For other mods: `Market::spot`, `volume(id, now, hours)`, `history(id, Span)`.
 
 **`/market`.** A 6-row chest menu: the shop's categories and the day's movers; a category's items, each with its
-price, its change over 1 h and 24 h (green ▲, red ▼) and what was traded in 24 h; an item's page with its
+buy and sell price and its change over 1 h and 24 h (green ▲, red ▼); an item's page with its
 base price , buttons to buy or sell 1, 16 and 64 (what they come to
 along the curve), sell all of it you carry, and the price chart over 24 hours or 7 days, given as a filled map (128 × 128,
 drawn by the server: the curve green when it rose, red when it fell, the price, the change, the low and high). A
 chart map is drawn again each minute for whoever carries it, and once a minute the open menus follow the prices.
 `/market <item>` opens the item's page. `/worth` adds the item's moves and volume.
 
-**The shop.** `/shop` opens a 6-row chest menu on the market's prices: the categories of `config.json`'s `shop` (an
-item in none goes under "Other"), each item named with its prices. A click buys one, a shift-click 64; a click on a
-stack in your own inventory, below the menu, sells it; "Sell all" sells everything the market buys. The bottom row
-shows your balance. It goes through the market's own rules (survival or adventure only,
+**The shop.** `/shop` opens the same menu as `/market`, on the market's prices: the categories of `config.json`'s `shop` (an
+item in none goes under "Other"). It goes through the market's own rules (survival or adventure only,
 items then money, logged); the items move by the console's `clear` and `give`, measured on the
 inventory before and after, so the money follows what really moved.
 
@@ -234,9 +231,9 @@ before your next /rtp."); a teleport called off (a move, a hit, the game failing
 Overworld it refuses. The chunks it forced are let go 10 s after the landing, or at the next start if the server
 stopped first; a chunk an operator forced already is used and left forced. `/back` returns from it as from any teleport.
 
-**Random start.** A player who joins for the first time, with no spawn point (bed, respawn anchor or command), is sent to a random spot as `/rtp` finds one, at once: no warmup, no cooldown, and moving doesn't call it off. They are placed at the world spawn first and move when the land has loaded. Every death after that sends a player without a spawn point the SMP has seen set to a random spot, including veterans: a bed set before this feature isn't known to it, so it is overridden until the player sleeps in a bed again (or sets an anchor). Players with one it has seen are left where vanilla puts them.
+**Random start.** A player who joins for the first time, with no spawn point (bed, respawn anchor or command), starts at a random spot on `/rtp`'s ring, at once: no warmup, no cooldown, and moving doesn't call it off. The game's join hook (`player_spawn_location`) asks the terrain generator for dry land on the ring and places the player there, so they never appear at the world spawn and no teleport follows; once that chunk is loaded it is checked (trees, lava and cacti come with the decoration), and a spoiled spot is replaced by a regular `/rtp` search. Where the game cannot tell the terrain, the player is placed at the world spawn and sent when the land has loaded. Every death after that sends a player without a spawn point the SMP has seen set to a random spot, including veterans: a bed set before this feature isn't known to it, so it is overridden until the player sleeps in a bed again (or sets an anchor). Players with one it has seen are left where vanilla puts them. A random start happens only in the Overworld. It is not a teleport of the player's own: it leaves `/back` where it was (after a death, the place they died, which the SMP notes as the death happens, even when they respawn before its next look) and starts no teleport cooldown. A newcomer's first start starts no `/rtp` cooldown either; a respawn's does, so dying over and over is no free `/rtp`.
 
-**Claims.** In a claimed chunk, only its owner, the players they trust and holders of `smp.claims.override` break blocks or right
+**Claims.** In a claimed chunk, only its owner, the players they trust and holders of `smp.claims.override` (only while in creative) break blocks or right
 click blocks: doors, chests, levers, buttons, placing a block, a bucket or flint on a block. Anyone else's click does
 nothing, and the action bar says whose land it is. The chunks a player may hold grow with the time played here
 (`claims.chunks`: `[hours, chunks]`, by default 10 to start, one more for every hour played, up to 200); `claims.enabled`
@@ -280,8 +277,8 @@ sidebar uses one scoreboard objective of its own (`horizon:native_sidebar`) and 
 `presence.reward_after_minutes` (10) of play that day, logged as `daily_reward` (0 turns it off). Only seconds with a
 move, a turn or a command in the minute before count, so an alt that logs in and stands still gets nothing (on
 2026-11-01, 1,242 players got the reward; 323 of them had played 10 minutes in all). The count isn't kept over a
-restart. A player who hasn't moved, turned or run a command for `presence.afk_minutes` (5),
-or typed `/afk`, is AFK: they don't count for sleeping (vanilla's `players_sleeping_percentage`) until they move or
+restart. A player who hasn't moved, turned or run a command for `presence.afk_minutes` (5)
+is AFK: they don't count for sleeping (vanilla's `players_sleeping_percentage`) until they move or
 get in a bed; `presence.afk_announce` tells everyone instead of only them. A player runs at most
 `presence.spam_commands` (8) of the SMP's commands in `presence.spam_seconds` (5); holders of `smp.spam.bypass` aren't
 limited. All of it is looked at once a second.
@@ -387,7 +384,7 @@ the `permissions` mod or another handler, a role grants a node (Admin holds `smp
 | `smp.admin.auction` | `/ah cancel` on another player's listing |
 | `smp.setspawn` | `/setspawn` |
 | `smp.warp.manage` | `/setwarp`, `/delwarp` |
-| `smp.claims.override` | acting inside others' claims, and `/unclaim` on them |
+| `smp.claims.override` | acting inside others' claims, and `/unclaim` on them; only while in creative |
 | `smp.spam.bypass` | no limit on how fast the SMP's commands run |
 
 ## What moved to staff-tools

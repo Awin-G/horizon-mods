@@ -1,6 +1,6 @@
 id = "wstweaks"
 kind = "native-mod"
-name = "wstweaks"
+name = "Wither Skeleton Tweaks"
 summary = "A Horizon port of wstweaks."
 description = """
 A port of [Wither Skeleton Tweaks](https://github.com/Shadows-of-Fire/Wither-Skeleton-Tweaks) for Horizon.
@@ -28,6 +28,30 @@ source = "https://github.com/AdLf0208/wither_skeleton_tweaks"
 icon = "icons/wstweaks.png"
 categories = ["utility"]
 tags = ["port", "horizon"]
+
+[[versions]]
+version = "0.2.8"
+published = "2026-12-14"
+game = "26.3"
+file = "wstweaks.hmod"
+sha256 = "4eba28af30446abc4e73d2c19bc41be454ea1357e4310f31f8a5ddc53c23314e"
+changelog = """WStweaks 0.2.8 blade fireworks labelling: gate first logged bladefireworks-11cd443/gate.log+upstream.log slot status first no orphan lease upstream 1962c69 ImmolationBladeItem.java:23-24 sets health1 then target.hurt(new DamageSource(holder(DamageTypes.FIREWORKS)),150) plain source no causing/direct only blade beheading hit labelled WSTLootModifier.java:34,36,39 fireworks (or blade-in-hand) kill guarantees wither/skeleton skull SDK11cd443 EntityRef::hurt(host,damage_type,amount,direct,causing) present generated host:1226 vocab entity_hurt game entity_hurt->hurt_target loot damage_source read present already shipped kill_mob present unlabelled gap weapon_item resolves nothing direct==0 no-mark discriminator gate green no blocked symbol. TDD RED runtime test failed compile 8 errors TEST_EXIT=101 GREEN runtime FIREWORKS BLADE_BEHEAD_DAMAGE=150.0 BladeHit::lethal_damage suite23 passed was22 glue Blade::hurt_enemy health1 entity.hurt(host,minecraft:fireworks,150.0,None,None) fallback marked kill_mob only when not Some(true) shove rolls drawn after hit upstream. Ladder forwarded FIRST BUILD_LOCAL unset fmt0 clippy0 test23 buildx2 byte-identical check0 fits0 11cd443 made for verify-package1/1 forwarded failures exact steps launcher forwarded exit127 launcher-build-forwarded.log e2e forwarded exit127 e2e-bladefireworks-forwarded.log scoped-local only those steps buildproof precedents headless no screenshot visual claim parsed ctl only. Proved in game same0.2.8 bytes BLADEFIREWORKS=1 PASS EXIT:0 ordinary death skeleton_skull stacks0 blade kill exactly1 parsed count1 skeleton_skull inventory skull0 no-mark diagnostic mark temporarily removed launcher rebuilt PASS EXIT:0 exactly1 only fireworks loot rule added it mark restored byte-for-byte src cmp-clean vs package BLADEFIREWORKS_SELFTEST=1 FAIL EXIT:1 DID-drop branch default PASS EXIT:0 conversions fragments1->2 stacks/0->0 alias fire curves exact-1 skull strengthened spawn-stage probe SELFTEST FAIL+EXIT:1 LOGSURFACE PASS selftest FAIL ALLBIOMES DELETESWORDS CONFIGKEYS PASS CONTROL PASS honest intermittent one early selftest read0 skulls dead skeleton bone/arrow grounded failed either-way branch rerun same bytes exactly1 recorded suspected player pickup during wait mini leg steps away after swing prints inventory skull0 recorded runs harness-only package unchanged pre-fix PASS kept e2e-bladefireworks-rerun1.log. Gates check-slice exit0 e2e73/73 exit0 VALIDATION+notes updated digest pins ladder leg table."""
+
+[[versions]]
+version = "0.2.7"
+published = "2026-12-13"
+game = "26.3"
+file = "wstweaks.hmod"
+sha256 = "d7ba56fc55b0ec1ecee25831e9af3a187e783c8cc0ae49f3dc57753352b8aeb3"
+changelog = """WSTweaks 0.2.7 build-proof refresh patch: gate slot status first 5/5 busy other ports no orphan wstweaks lease adopted none reviewer blocker verified tree notes.md ended0.2.5 no0.2.6 section publisher mechanics cited buildproof-11cd443/gate.log var/autopilot/publish.py tag snapshot src/assets/data/tools/Cargo.toml horizon-mod.toml README LICENSE* notes.md VALIDATION.md root archive deleted tree ships release asset RECEIPT.md generated publish time from archive manifest sha+pins proof lever exactly notes.md+VALIDATION.md chose patch bump over force-moving live wstweaks-0.2.6 tag. Package diff honest entry-by-entry sha comparison preserved0.2.6 archive same38 entries only Cargo.toml+horizon-mod.toml version lines differ no src/assets/data change runtime.rs unchanged TDD n/a docs/version-only stated notes. Ladder forwarded first BUILD_LOCAL unset fmt/clippy/test/buildx2/check/fits forwarded exit0 22 tests builds byte-identical sdk-*.log scoped-local only after logged forwarded failures exact steps launcher build step build forwarded exit127 port-dir relative path e2e step e2e forwarded exit127 same reason BUILD_LOCAL=1 those two steps only verify-package1/1. Proved in game 0.2.7 bytes launcher native-11cd443-a9b6e3e2c57e default PASS EXIT:0 conversions fragments2/0 blade/alias fire curves skull guarantee spawn-stage probe SELFTEST=1 FAIL EXIT:1 LOGSURFACE PASS+selftest FAIL EXIT:1 ALLBIOMES PASS first attempt missed bright token genuine rerun same bytes recorded noted DELETESWORDS PASS CONFIGKEYS PASS CONTROL PASS. Docs VALIDATION.md new0.2.7 section quoting d7ba56fc + full ladder notes.md retro-records0.2.6 digest eaf9d34e plus build-proof section suggested publisher changelog slice report. Discrepancy brief next slice log surface artefact disagrees0.2.6 already shipped log surface src/config.rs console_log 22 tests LOGSURFACE leg green logsurface-11cd443 notes simply never updated exactly reviewer hole closure recorded notes rather than proposing done work. Gates check-slice exit0 e2e logs60/60 exit0 verify-package1/1 skills PASS."""
+
+[[versions]]
+version = "0.2.6"
+published = "2026-12-11"
+game = "26.3"
+file = "wstweaks.hmod"
+sha256 = "eaf9d34e64b5d6fda9b7c91bac479b0f848d9c0c4f87e8c89c47d5e46f8cefb1"
+changelog = """Adds the config log surface, closing fidelity change 5 (config reads and reloads were silent). Gate measured present at Horizon 11cd443: Messages::console_log at Warn/Info level is Hooks-callable from the config paths (World-phase queue/drain), following the moredragoneggs logger precedent re-verified for this port's config_loading plus mtime re-read timing; rejected routes (broadcast, player tell, wrong-side chat, log crate) recorded in the gate log. The port now logs config load with its key summary at boot and a re-read line when the mtime re-read picks up edits, exactly once each (no per-tick spam). Proved in game on the exact bytes: DIAG=1 game-log grep shows the boot line [wstweaks] config wstweaks.toml loaded (shard_drop_chance=0.25, give_bows=false, delete_swords=false, convert_all_biomes=true, all_biomes_chance=0.5) and after a mid-session edit plus summon the re-read line with shard_drop_chance=0.5 (logsurface re-read lines: 1, total [wstweaks] lines: 2); the package-free CONTROL leg has zero wstweaks lines; LOGSURFACE_SELFTEST inverting the re-read assertion ends FAIL/EXIT:1; allbiomes, deleteswords, configkeys and default legs green in the same harness. Ladder at Horizon 11cd443: unit tests pass, clippy/fmt clean, check + fits green, package built twice byte-identical. Respawn note: the slice agent died on a provider rate limit after completing the legs and gates; the orchestrator verified the recorded evidence fresh (both strict gates exit 0, sha256 recomputed) and published from artifacts without redoing work."""
 
 [[versions]]
 version = "0.2.5"

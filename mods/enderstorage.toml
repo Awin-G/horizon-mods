@@ -31,6 +31,54 @@ categories = ["utility"]
 tags = ["port", "horizon"]
 
 [[versions]]
+version = "0.2.10"
+published = "2026-12-13"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "57e9c3adcdf1c96ab0f1676e20e832db68b93b3cd8afd98ebe5cbd249466ccf5"
+changelog = """EnderStorage 0.2.10 item_storage_size config (gap 9 complete): gate first logged jar javap item_storage_size int comment 0=3x3 1=3x9 2=6x9 default1 read once at load into static storageSize sizes {9,27,54} sizes every inventory and chest/pouch container persisted size aligns on load (alignSize grow pads shrink compacts non-empty forward). Out-of-range values crash upstream raw array index port clamps to 27 recorded deviation. Pin ModContainer declared once at register vanilla generic_9x1/9x3/9x6 and server open_menu(rows) present GREEN declaration/store/pouch rows. config_loading runs after register so declare reads config/enderstorage.cfg from disk at registration. Live mid-run resize blocked(no-container-redeclaration-surface) matches upstream read-once proof flips on disk and relaunches. Implementation runtime storage_size() 0/1/2 to 9/27/54 I: spelling last-wins else27 menu_rows MAX_SLOTS Store carries declared slots with_slots/set_slots align merge over store count decode keeps indices at most53. Support declared size read at registration into DECLARED_SLOTS container/menu and all fixed-27 sites (mirrors break-emptying pouch rows/clicks/quick-move) follow it loaded store aligns on ensure_world config_loaded deliberately does not apply size. DEFAULT_CONFIG gains item_storage_size=1 bump 0.2.10 description/README updated. Routing forwarded first BUILD_LOCAL unset unit/clippy/buildx2/check/fits/fmt-check after fix; scoped-local only after logged forwarded failure exact step: fmt forwarded EXIT:1 to local cargo fmt forwarded check EXIT:0, launcher forwarded EXIT:127 script absent far box to local native-11cd443 built, e2e forwarded EXIT:127 script absent far box to local legs. TDD red EXIT:101 (16 missing symbols forwarded) to green 67 passed (63+4 new). Ladder clippy clean build x2 byte-identical check/fits Made for 11cd443 verify-package 1/1 dialect green. Proved in game PASS EXIT:0 all parsed: default control container slots27; flip =2 + relaunch fresh chest slots54 before/after deposit has copper x4 ok 54-slot menu copper slot300; flip =0 + relaunch fresh chest slots9 has lapis x2 ok 9-slot menu. Same run personalItem (diamond4->4 emerald3->2) anarchy owned pouch tank legs green floor x=34 preserved. SELFTEST FAIL EXIT:1 control PASS/FAIL pair dialect PASS/FAIL pair. Vision none headless no screenshot claim. Gates check-slice exit0 e2e logs53/53 exit0 skills PASS."""
+
+[[versions]]
+version = "0.2.9"
+published = "2026-12-13"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "2b9f9348e3fb173a477d3fff33f8b885d6bc281640ec63f8a11a472b9d1740dc"
+changelog = """EnderStorage 0.2.9 config personalItem (gap 9 remainder part): gate first logged jar javap (EnderStorageConfig, BlockEnderStorage) personalItem defaults minecraft:diamond, getPersonalItem resets unresolvable id (AIR) to diamond; readers are assign identity + detach return and anarchy break drop. Pin: registered Common config landed 0.2.8 already carries file and re-parses on disk flip. GREEN all three parts no blocked symbol — extend same registered config. Deviations recorded: upstream caches resolved stack after first use (port re-parses on reload, 0.2.8 shape) and rewrites file on reset (port falls back to diamond no rewrite/log SDK exports no logger). item_storage_size remains gap-9 remainder. Implementation runtime DEFAULT_PERSONAL_ITEM + personal_item(text) (last-wins, S: spelling accepted, malformed/minecraft:air resets diamond); support Core.personal kept by config_loaded, personal_item_id(host) resolves against game (unresolvable to diamond), personal_click give_personal_item and anarchy loot_drops push use it; DEFAULT_CONFIG gains personalItem=minecraft:diamond; bump 0.2.9 description/README updated. Routing forwarded first BUILD_LOCAL unset unit/clippy/package build x2/check/fits/fmt-check after fix; scoped-local only after logged forwarded failure exact step: fmt forwarded EXIT:1 to local cargo fmt then forwarded EXIT:0, launcher forwarded EXIT:127 script absent far box to local native-11cd443 built, e2e forwarded EXIT:127 script absent far box to local legs (control leg waited ~30 min queued then ran green). TDD red EXIT:101 forwarded to green 63 passed (62+1 personal_item test). Ladder unit 63 fmt/clippy clean build x2 identical check/fits Made for 11cd443 verify 1/1 dialect green. Proved in game launcher-built PASS EXIT:0 all parsed: config written game defaulting personalItem=minecraft:diamond (grep parsed), earlier owned legs same run assign/detach diamonds; flip personalItem=minecraft:emerald on disk (parsed config 100-tick wait) diamond click fresh chest diamonds 4->4 info white/white/white 2 slots used 2 in store no owner; emerald click emeralds 3->2 info owner bd0c967a679031449aadfcab0f758c25. Same run green sharing/isolation dye re-colour break/drop barrel/pouch/anarchyMode legs owned legs tank bug-1/bug-2 cauldron control relaunch (floor x=34 preserved). SELFTEST FAIL EXIT:1; control PASS EXIT:0 its SELFTEST FAIL EXIT:1; dialect PASS EXIT:0 its SELFTEST FAIL EXIT:1. Vision none headless no screenshot claim. Gates check-slice exit 0 e2e logs 46/46 exit 0 skills PASS."""
+
+[[versions]]
+version = "0.2.8"
+published = "2026-12-13"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "4b82a8f038b3608a0057814153a81bd85724de2a9aec2839595634bd32564d7d"
+changelog = """EnderStorage 0.2.8 dye pads gate + config anarchyMode (gate first logged): dye pads blocked(dye-pad-subhit-region) — jar geometry recoverable (SELECTION_BUTTON cuboid + chest/tank buttonT transforms indices 1-3) and BlockHit.point exists at pin, but upstream subHit is CCL RayTracer.retrace first-hit over IndexedVoxelShapes (pads only lid-closed) — no retrace/subHit at pin, point lands on this port barrel/cauldron template shape. Next-band cycle unchanged. Config gap 9 GREEN for anarchyMode via register_configs Common + config_loading/config_reloading (bhc/bwncr precedent); both anarchy parts implemented; personalItem/item_storage_size recorded gap-9 remainder. TDD red EXIT:101 (15 missing symbols forwarded) to green 62 passed (59+3). Routing forwarded first per step BUILD_LOCAL unset unit/clippy/buildx2/check/fits/fmt-checks; scoped-local only after logged forwarded failures exact step: fmt EXIT:1 style x2 to local cargo fmt, launcher EXIT:127, e2e EXIT:127 far-box. Ladder unit 62 fmt/clippy clean build x2 byte-identical check/fits Made for 11cd443 verify 1/1 dialect green. Proved in game launcher native-11cd443 PASS EXIT:0 all parsed: game wrote config/enderstorage.cfg defaulting anarchyMode=false; pouch bind before flip kept exactly white,white,white@00000000000000000000000000000001; after on-disk flip true bind read exactly frequency white,white,white while chest kept owner in info; breaking owned chest break reply drops:{ender_chest:1,diamond:1} ground reads chest plain=1 chest owned=0 diamonds=1. Owned-frequencies + pouch + all earlier legs green same run. SELFTEST FAIL EXIT:1, control PASS/FAIL pair, dialect PASS/FAIL pair. First run floorfail (drop fell past x=24 floor edge) harness defect diagnosed floor extended x=34 rerun green, red log kept. Vision none (no screenshot claim). Gates check-slice exit 0 e2e logs 39/39 exit 0 skills PASS."""
+
+[[versions]]
+version = "0.2.7"
+published = "2026-12-13"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "b03189b4ef78da384b06d962902e742c5b3d6e9488bdd741a2699ace2c59f74e"
+changelog = """EnderStorage 0.2.7 owned (personal) frequencies (gate GREEN logged first): jar javap semantics — Frequency record equality includes owner UUID, so owned vs public same-colours are distinct stores; assign = personal-item (minecraft:diamond default) click on unowned block (consumes 1), sneak-detach returns it, pouch bind copies chest frequency whole at default anarchyMode=false. Pin parts GREEN (right_click_block + acting uuid, is_secondary_use_active, component/store codecs, tick switch). Blocked per part: blocked(selection-subhit-region) (whole-block diamond gesture instead) and blocked(no-config-surface) (anarchy parts). Deviation: ownerName not stored (uuid identity only). Implementation Frequency.owner Option<u128> in both store keys; public text unchanged, owned appends @<32hex uuid> through component/BE/store codecs; personal_action matrix; diamond assign/detach on chest+tank (consume/return diamond); dye/freq recolours preserve owner; info prints owner. TDD red EXIT:101 (16 missing-symbol errors forwarded) to green 59 passed. Routing forwarded BUILD_LOCAL unset unit/clippy/buildx2/check/fits; scoped-local only after logged forwarded failure exact step: fmt forwarded EXIT:1 style then local fmt forwarded EXIT:0, launcher forwarded EXIT:127, e2e forwarded EXIT:1 missing far-box horizon-ctl. Package built twice byte-identical, check/fits/verify 1/1/dialect green. Proved in game launcher native-11cd443 default PASS EXIT:0 all parsed: assign diamonds 4 to 3, info owner 92e6929a00c0362a9283a73e1513fe86; divergence owned chest iron x7 diamond x0 public chest iron x0 diamond x5; pouch component white,white,white@uuid owned pouch screen iron x7 slot300 public pouch same colours diamond x5 gold x3 no iron; tanks second owned tank owner+water 4000mB public tank no owner 3000mB tanks.dat owned line; detach diamonds 1 to 2 returned info colours-only pouch rebound component exactly white,white,white lists public store no iron; pouch + all earlier legs green same run. SELFTEST FAIL EXIT:1; unmodded control PASS EXIT:0 unknown item ender_pouch pouches=0 + control SELFTEST FAIL EXIT:1; dialect PASS + SELFTEST FAIL. Vision none (no screenshot claim). Gates check-slice exit 0 e2e logs 31/31 exit 0 skills PASS."""
+
+[[versions]]
+version = "0.2.6"
+published = "2026-12-13"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "24b34ab292deef78e5308af7c238760a54404b9c026fe893c055edb58a6b1745"
+changelog = """EnderStorage 0.2.6 ender pouch (gate GREEN adopted, TDD red adopted 41 missing-symbol errors, implementation finished; prior compile errors fixed minimally): ladder unit 55 passed, fmt/clippy clean, package built twice byte-identical, check EXIT:0, fits 11cd443 made for EXIT:0, verify-package 1/1, dialect static EXIT:0 incl pouch recipe. Build routing BUILD_LOCAL unset/remote for unit/fmt/clippy/build/check/fits; scoped local only rustfmt edits (remote pull excludes .rs) and launcher/e2e legs (local launcher export + GAME/CTL env absent far box, measured). Fixes beyond adopted implementation: fmt applied; pouch recipe c: tags to vanilla minecraft:leather/minecraft:ender_pearl/#minecraft:wool (unresolved at 26.3); e2e aim-at-sky before pouch use (crosshair was on blue chest); persistent key shift down instead of interact --sneak (measured Some(false) at hook with --sneak, Some(true)+bind with persistent press; probes kept). Proved in game launcher native-11cd443: default PASS EXIT:0 — pouch screen diamond x5 slot 300, deposit gold x3 slot 301 then has(0,64,0) gold x3/diamond x5, blue pouch emerald x3 no diamonds, sneak-bind blue,blue,blue + bound pouch emerald x3; SELFTEST FAIL EXIT:1 (expected empty container at 4,64,0 got 5 diamonds); control PASS EXIT:0 (unknown item enderstorage:ender_pouch pouches=0) + control SELFTEST FAIL EXIT:1; dialect PASS EXIT:0 + SELFTEST FAIL EXIT:1. Vision none (no screenshot, no visual claim). Gates fresh check-slice exit 0 e2e logs 24/24 exit 0 skills PASS."""
+
+[[versions]]
+version = "0.2.5"
+published = "2026-12-12"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "65e3491ad9d772464382fe5c4834d291e68e6e8bee6d553f4f3df549cdedf046"
+changelog = """EnderStorage 0.2.5 recut to pin 11cd443 (old tech port wave): dry-run repin diff version 0.2.4->0.2.5 + [native] horizon 0a875da->11cd4438 only (mixins unchanged); runtime.rs byte-identical before/after/in-package (5957223e). BUILD_LOCAL=1 scoped leases per port AGENTS (far box no copy), HORIZON_SDK_BASE scoped check/fits only. Proved in game on launcher-built bytes (native-11cd443-ad499d5d72cf): default PASS EXIT:0 chests share 27 slots (5 diamonds A+B), blue isolated, menu opens, dye band+consume, re-colour commit, break drop keeps store, barrel differential, bug2 tank keeps 4000 mB both red tanks, bug1 8 buckets -> 7 empty + 1 full (white 3000 mB), cauldron differential, relaunch survives. Tank-fill gap re-derived at 11cd443 still absent (water bucket consumed, all tanks empty 0 mB, beside tank air, never pours) — gap stays open verbatim. SELFTEST FAIL EXIT:1; dialect PASS (crafts ender_chest consumed) / SELFTEST FAIL; unmodded control PASS (unknown block/item refused, stay air) / SELFTEST FAIL. No screenshot claim. Ladder at pin 11cd443: 50 unit tests pass, clippy/fmt clean, package built twice byte-identical, check and fits green, verify-package 1/1, dialect exit 0."""
+
+[[versions]]
 version = "0.2.4"
 published = "2026-11-21"
 game = "26.3"
@@ -39,17 +87,17 @@ sha256 = "6509360807e1711a0bd2c2b77859f348926060895764f16d023b485721d9b5a7"
 changelog = """Two inventory-loss repairs. A stack of empty buckets now drains one bucket and keeps the rest of the stack, where the old path replaced the whole held slot with a single item and seven buckets vanished. And a tank placed on a stocked frequency no longer erases the shared fluid: the merged tank and the obligation to write it are one value, so the snapshot is only ever what the entity holds. A third defect surfaced while proving the first: the click path ran a second exchange on the already-swapped hand, duplicating a bucket, so the swap now happens in the bucket item phase where it belongs."""
 
 [[versions]]
-version = "0.2.2"
-published = "2026-11-10"
-game = "26.3"
-file = "enderstorage.hmod"
-sha256 = "38aa56337e172376ca638088617f26e40a728781e6303ea38a11fccfd5d586ac"
-changelog = "Review fixes: sibling-mirror commit and reach-gated readout, hand exchange in the tank transaction, and the load-time double Part attach. The tank fluid gap at 0b14f8a is now measured and stated."
-
-[[versions]]
 version = "0.2.3"
 published = "2026-11-21"
 game = "26.3"
 file = "enderstorage.hmod"
 sha256 = "9ad59a8b9d0981471497eea8e26196b1b1460e0327b7bb298148c3229a8f62b7"
 changelog = """Carry-dialect repair: two recipes were in the 1.21.1 object ingredient form 26.3 rejects, so the ender chest and the tank could not be crafted at all. Converted to bare ids. Proven in game: `ender_chest` crafts with its ender pearl consumed and the grid emptied. Both loot tables were already in the 26.3 shape and are untouched."""
+
+[[versions]]
+version = "0.2.2"
+published = "2026-11-10"
+game = "26.3"
+file = "enderstorage.hmod"
+sha256 = "38aa56337e172376ca638088617f26e40a728781e6303ea38a11fccfd5d586ac"
+changelog = """Review fixes: sibling-mirror commit and reach-gated readout, hand exchange in the tank transaction, and the load-time double Part attach. The tank fluid gap at 0b14f8a is now measured and stated."""
