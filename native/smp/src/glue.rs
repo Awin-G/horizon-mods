@@ -630,6 +630,8 @@ pub fn commands(commands: &mut Vec<Usage>) {
         "sethome [name:word]",
         "delhome [name:word]",
         "homes",
+        "buyhome",
+        "buyhome buy",
         "warp <name:word>",
         "warps",
         "tpa <player:player_name>",
@@ -646,6 +648,8 @@ pub fn commands(commands: &mut Vec<Usage>) {
         "unclaim",
         "claims",
         "claims map",
+        "buyclaim",
+        "buyclaim buy [count:integer]",
         "trust <player:player_name>",
         "untrust <player:player_name>",
         "sidebar",
@@ -1007,9 +1011,9 @@ impl smp_auction::Hand for GameBag<'_, '_> {
     }
 }
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 18] = [
     "balance", "bal", "pay", "baltop", "eco", "money", "worth", "sell", "buy", "shop", "market",
-    "trade", "coinflip", "lottery", "ah", "casino",
+    "trade", "coinflip", "lottery", "ah", "casino", "buyhome", "buyclaim",
 ];
 
 /// The world border of the Overworld, as the game has it now; None without a level (the default border, 60
@@ -1888,12 +1892,12 @@ fn heads() -> bool {
 /// The command words that do nothing in this world: a part an operator switched off (`/smp off`),
 /// or one `config.json` leaves off (gambling is off until the owner turns it on).
 pub(crate) fn disabled_words(host: &mut dyn mod_api::ServerHost) -> Vec<&'static str> {
-    const WORDS: [&str; 39] = [
+    const WORDS: [&str; 41] = [
         "balance", "bal", "pay", "baltop", "eco", "money", "worth", "sell", "buy", "shop",
         "market", "ah", "trade", "coinflip", "lottery", "casino", "claim", "unclaim", "claims",
-        "trust", "untrust", "sidebar", "nick", "realname", "spawn", "setspawn", "home", "sethome",
-        "delhome", "homes", "warp", "warps", "setwarp", "delwarp", "tpa", "tpaccept", "tpdeny",
-        "rules", "back",
+        "trust", "untrust", "buyclaim", "sidebar", "nick", "realname", "spawn", "setspawn", "home",
+        "sethome", "delhome", "homes", "buyhome", "warp", "warps", "setwarp", "delwarp", "tpa",
+        "tpaccept", "tpdeny", "rules", "back",
     ];
     let game = Game::new(host);
     let Some(dir) = game.native_world_dir() else {
@@ -1918,6 +1922,17 @@ pub(crate) fn disabled_words(host: &mut dyn mod_api::ServerHost) -> Vec<&'static
                     "worth" | "sell" | "buy" | "shop" | "market" => !market,
                     "ah" => !auction,
                     "claim" | "unclaim" | "claims" | "trust" | "untrust" => !claims,
+                    "buyclaim" => {
+                        !claims
+                            || !smp
+                                .claims
+                                .as_ref()
+                                .is_ok_and(|c| c.config.extra_chunks.enabled)
+                    }
+                    "buyhome" => !smp
+                        .places
+                        .as_ref()
+                        .is_ok_and(|p| p.config.extra_homes.enabled),
                     _ => false,
                 }
         })
@@ -2170,6 +2185,37 @@ pub(crate) fn perform(
             }
             Err(_) => vec![Out::Error(
                 "Homes and warps are off: their file can't be read (see the server log).".into(),
+            )],
+        }
+    } else if word == "buyhome" {
+        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+        match (&mut smp.economy, &mut smp.places) {
+            (Ok(e), Ok(p)) => {
+                e.now = now;
+                e.seen(me.uuid, &me.name);
+                p.buy_home_command(e, &me, &args)
+            }
+            (Err(_), _) => vec![Out::Error(
+                "The economy is off: its file can't be read (see the server log).".into(),
+            )],
+            (_, Err(_)) => vec![Out::Error(
+                "Homes and warps are off: their file can't be read (see the server log).".into(),
+            )],
+        }
+    } else if word == "buyclaim" {
+        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(me.uuid));
+        match (&mut smp.economy, &mut smp.claims) {
+            (Ok(e), Ok(c)) => {
+                e.now = now;
+                e.seen(me.uuid, &me.name);
+                c.buy_claim_command(e, &me, played, &args)
+            }
+            (Err(_), _) => vec![Out::Error(
+                "The economy is off: its file can't be read (see the server log).".into(),
+            )],
+            (_, Err(_)) => vec![Out::Error(
+                "Claims are off: their file can't be read (see the server log).".into(),
             )],
         }
     } else if word == "sell" {

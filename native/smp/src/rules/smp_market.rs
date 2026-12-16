@@ -811,6 +811,12 @@ impl Market {
                 self.volume(&id, economy.now, 24),
                 id.trim_start_matches("minecraft:")
             )));
+            if p.sell > 0 && self.book.factor(&id) < 0.50 {
+                let pct = (self.book.factor(&id) * 100.0).round() as i64;
+                out.push(Out::Reply(format!(
+                    "Oversupplied ({pct}% of base price) — try /ah to sell to players."
+                )));
+            }
         }
         out
     }
@@ -992,6 +998,7 @@ impl Market {
         }
         let mut out = Vec::new();
         let mut total = 0i64;
+        let mut any_oversupplied = false;
         for (id, at_most) in wanted {
             let name = item_name(&id);
             if self.base(&id).sell <= 0 {
@@ -1067,10 +1074,16 @@ impl Market {
                 )));
                 continue;
             }
+            let oversupplied_before = self.config.dynamic.enabled && self.book.factor(&id) < 0.50;
             let kind = format!("sell {taken} {id}");
             match economy.adjust(&kind, me.uuid, pay, "") {
                 Ok(_) => {
                     self.moved(&id, taken, false);
+                    if oversupplied_before
+                        || (self.config.dynamic.enabled && self.book.factor(&id) < 0.50)
+                    {
+                        any_oversupplied = true;
+                    }
                     if self.config.guard.daily_items.contains_key(&id) {
                         self.book.guard_daily.retain(|_, (d, _)| *d == day);
                         let entry = self
@@ -1134,6 +1147,12 @@ impl Market {
                     )));
                 }
             }
+        }
+        if any_oversupplied && total > 0 {
+            out.push(Out::Reply(
+                "Tip: oversupplied items pay less at the NPC floor — try /ah to sell to players."
+                    .into(),
+            ));
         }
         if total > 0 {
             out.push(Out::Reply(format!(
@@ -2587,6 +2606,55 @@ mod tests {
             "crashed diamond must be flagged low_price"
         );
         assert!(!iron.low_price, "normal iron must not be flagged low_price");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversupply_hint_shown_on_worth_and_sell_only_below_half_base_factor() {
+        let mut c = moving();
+        c.dynamic.min_factor = 0.05;
+        let (mut e, mut m, me, dir) = setup_with("oversupply-hint", c);
+        let mut bag = Counts::default();
+        bag.give("minecraft:iron_ingot", 4);
+        bag.give("minecraft:diamond", 4);
+
+        // At factor 1.0, neither /worth nor /sell mentions oversupply.
+        let worth_normal = m
+            .command(&mut e, &me, true, &mut bag, "worth iron_ingot")
+            .unwrap();
+        assert!(
+            !worth_normal.iter().any(
+                |o| matches!(o, Out::Reply(s) if s.contains("Oversupplied") || s.contains("/ah"))
+            ),
+            "unexpected oversupply hint at normal price: {worth_normal:?}"
+        );
+        let sell_normal = m.sell(&mut e, &me, &mut bag, &["iron_ingot", "2"]);
+        assert!(
+            !sell_normal
+                .iter()
+                .any(|o| matches!(o, Out::Reply(s) if s.contains("/ah"))),
+            "unexpected oversupply tip on normal sell: {sell_normal:?}"
+        );
+
+        // Crash diamond below 0.50 factor: both /worth and /sell show quiet /ah hint.
+        m.moved("minecraft:diamond", 100_000, false);
+        assert!(m.book.factor("minecraft:diamond") < 0.50);
+        let worth_low = m
+            .command(&mut e, &me, true, &mut bag, "worth diamond")
+            .unwrap();
+        assert!(
+            worth_low.iter().any(
+                |o| matches!(o, Out::Reply(s) if s.contains("Oversupplied") && s.contains("/ah"))
+            ),
+            "expected oversupply hint in /worth: {worth_low:?}"
+        );
+        let sell_low = m.sell(&mut e, &me, &mut bag, &["diamond", "2"]);
+        assert!(
+            sell_low.iter().any(
+                |o| matches!(o, Out::Reply(s) if s.contains("oversupplied") && s.contains("/ah"))
+            ),
+            "expected oversupply tip in /sell: {sell_low:?}"
+        );
         fs::remove_dir_all(dir).ok();
     }
 }

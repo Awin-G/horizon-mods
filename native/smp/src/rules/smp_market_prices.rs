@@ -1203,4 +1203,61 @@ mod tests {
         assert!((b.factor(D) - 0.01).abs() < 1e-12, "{}", b.factor(D));
         assert_eq!(b.items[D].sold, 0);
     }
+
+    #[test]
+    fn tuned_global_curve_has_zero_round_trip_or_mean_reversion_arbitrage() {
+        let mut c = Dynamic {
+            min_factor: 0.05,
+            buy_min_factor: 0.78,
+            spread_percent: 15.0,
+            half_life_hours: 3.0,
+            ..Dynamic::default()
+        };
+        c.validate();
+        let dl = Book::unit_move(&c, D, 250.0);
+
+        // 1. Round-trip arbitrage at factor 1.0 and at crashed floor 0.05.
+        for start_factor in [1.0, 0.05] {
+            for n in [1u32, 64, 2000] {
+                for first_buy in [true, false] {
+                    let mut b = book();
+                    b.track(D).factor = start_factor;
+                    let (v1, _, done1) = b.fill(&c, D, 250.0, dl, n, first_buy);
+                    b.trade(&c, D, &[], 250.0, dl, n, first_buy);
+                    let c1 = if first_buy { -to_pay(v1) } else { to_get(v1) };
+                    let (v2, _, done2) = b.fill(&c, D, 250.0, dl, done1, !first_buy);
+                    b.trade(&c, D, &[], 250.0, dl, done1, !first_buy);
+                    let c2 = if !first_buy { -to_pay(v2) } else { to_get(v2) };
+                    assert_eq!(done2, done1);
+                    assert!(
+                        c1 + c2 <= 0,
+                        "start={start_factor} n={n} first_buy={first_buy}: c1={c1} c2={c2}"
+                    );
+                }
+            }
+        }
+
+        // 2. Buy-at-glut -> wait for full mean reversion back to factor 1.0 -> sell:
+        // must still strictly lose money (0.78 * 1.15 = 0.897 > 1.0 * 0.85 = 0.850).
+        for n in [1u32, 16, 64, 500] {
+            let mut b = book();
+            b.track(D).factor = 0.05;
+            let paid = to_pay(b.trade(&c, D, &[], 250.0, dl, n, true));
+            let mut now = T0;
+            for _ in 0..48 {
+                now += HOUR_MS;
+                b.tick(&c, &mids(), now);
+            }
+            assert!(
+                (b.factor(D) - 1.0).abs() < 1e-3,
+                "expected reversion near 1.0, got {}",
+                b.factor(D)
+            );
+            let got = to_get(b.trade(&c, D, &[], 250.0, dl, n, false));
+            assert!(
+                got < paid,
+                "buy-at-glut then wait-for-reversion must lose: n={n} paid={paid} got={got}"
+            );
+        }
+    }
 }

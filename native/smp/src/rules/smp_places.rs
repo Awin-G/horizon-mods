@@ -10,12 +10,30 @@
 // in `places.json`, written atomically. No game types. Added to the game as
 // `game::smp_places`; also a module of this crate, for its tests.
 
-use super::smp_economy::{Out, Player};
+use super::smp_economy::{Economy, Out, Player};
 use super::smp_perm::May;
 use super::smp_store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+/// Optional coin sink for buying extra home slots (`config.json`'s `places.extra_homes`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraHomesConfig {
+    pub enabled: bool,
+    /// Escalating price for each extra home slot bought (length = max extra slots).
+    pub prices: Vec<i64>,
+}
+
+impl Default for ExtraHomesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            prices: vec![5000, 10000, 20000, 35000, 50000, 75000, 100000, 150000],
+        }
+    }
+}
 
 /// `config.json`'s `places` section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +65,8 @@ pub struct Config {
     pub rtp_attempts: i64,
     /// How long `/rtp` waits, after the warmup, for the land to load.
     pub rtp_search_seconds: i64,
+    /// Optional coin sink for buying extra home slots (off by default).
+    pub extra_homes: ExtraHomesConfig,
 }
 
 impl Default for Config {
@@ -68,6 +88,7 @@ impl Default for Config {
             rtp_cooldown_seconds: 10,
             rtp_attempts: 6,
             rtp_search_seconds: 30,
+            extra_homes: ExtraHomesConfig::default(),
         }
     }
 }
@@ -112,6 +133,8 @@ struct Data {
     /// and hadn't let go of when the server stopped: let go once at the next
     /// start. `/rtp` holds its chunks with tickets now, never saved.
     forced: BTreeSet<(i32, i32)>,
+    /// Extra home slots bought via `/buyhome`, by player UUID.
+    bought_homes: BTreeMap<String, u32>,
 }
 
 /// The world border, `[min_x, min_z, max_x, max_z]`.
@@ -477,7 +500,16 @@ impl Places {
             .collect()
     }
 
-    /// How many homes a player may have now.
+    /// Extra home slots bought by `uuid` via `/buyhome`.
+    pub fn bought_homes(&self, uuid: u128) -> u32 {
+        self.data
+            .bought_homes
+            .get(&smp_store::uuid_string(uuid))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// How many homes a player may have now (playtime limit + bought slots).
     pub fn home_limit(&self, uuid: u128) -> usize {
         let hours = self
             .data
@@ -486,13 +518,81 @@ impl Places {
             .copied()
             .unwrap_or(0)
             / 3600;
-        self.config
+        let playtime = self
+            .config
             .homes
             .iter()
             .filter(|[h, _]| hours >= *h)
             .map(|[_, n]| (*n).max(0) as usize)
             .next_back()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        playtime.saturating_add(self.bought_homes(uuid) as usize)
+    }
+
+    /// Runs `/buyhome [buy]`: shows next slot price or burns coins via
+    /// `economy.adjust("upgrade_home", ...)` to permanently add one home slot.
+    pub fn buy_home_command(
+        &mut self,
+        economy: &mut Economy,
+        me: &Player,
+        args: &[&str],
+    ) -> Vec<Out> {
+        if !self.config.extra_homes.enabled {
+            return vec![Out::Error(
+                "Extra home slots are not enabled on this server.".into(),
+            )];
+        }
+        let bought = self.bought_homes(me.uuid);
+        let max_extra = self.config.extra_homes.prices.len() as u32;
+        let used = self.homes_of(me.uuid).len();
+        let limit = self.home_limit(me.uuid);
+        match args {
+            [] => {
+                if bought >= max_extra {
+                    vec![Out::Reply(format!(
+                        "Homes: {used}/{limit} ({bought}/{max_extra} extra bought). You have bought all available extra home slots."
+                    ))]
+                } else {
+                    let price = self.config.extra_homes.prices[bought as usize];
+                    vec![Out::Reply(format!(
+                        "Homes: {used}/{limit} ({bought}/{max_extra} extra bought). Next extra home slot costs {}. Run /buyhome buy to confirm.",
+                        economy.money(price)
+                    ))]
+                }
+            }
+            ["buy"] | ["confirm"] => {
+                if bought >= max_extra {
+                    return vec![Out::Error(
+                        "You have already bought all available extra home slots.".into(),
+                    )];
+                }
+                let price = self.config.extra_homes.prices[bought as usize];
+                if price <= 0 {
+                    return vec![Out::Error("This extra home slot is not priced.".into())];
+                }
+                if economy.balance(me.uuid) < price {
+                    return vec![Out::Error(format!(
+                        "Next extra home slot costs {}; you have {}.",
+                        economy.money(price),
+                        economy.money(economy.balance(me.uuid))
+                    ))];
+                }
+                if let Err(e) = economy.adjust("upgrade_home", me.uuid, -price, "") {
+                    return vec![Out::Error(e)];
+                }
+                let key = smp_store::uuid_string(me.uuid);
+                let new_bought = bought.saturating_add(1);
+                self.data.bought_homes.insert(key, new_bought);
+                self.changed = true;
+                let new_limit = self.home_limit(me.uuid);
+                vec![Out::Reply(format!(
+                    "Bought an extra home slot for {}! Home limit is now {new_limit} ({new_bought}/{max_extra} extra bought). Balance: {}",
+                    economy.money(price),
+                    economy.money(economy.balance(me.uuid))
+                ))]
+            }
+            _ => vec![Out::Error("Usage: /buyhome [buy]".into())],
+        }
     }
 
     /// A teleport the game couldn't make: no
@@ -1146,8 +1246,16 @@ impl Places {
                         let count = homes.map_or(0, |h| h.len());
                         let limit = self.home_limit(me.uuid);
                         if !has && count >= limit {
+                            let extra_hint = if self.config.extra_homes.enabled
+                                && (self.bought_homes(me.uuid) as usize)
+                                    < self.config.extra_homes.prices.len()
+                            {
+                                ", buy a slot with /buyhome,"
+                            } else {
+                                ""
+                            };
                             vec![Out::Error(format!(
-                                "You have {count} of {limit} homes: play longer for more, or move one (/sethome <name> over it)."
+                                "You have {count} of {limit} homes: play longer for more{extra_hint} or move one (/sethome <name> over it)."
                             ))]
                         } else {
                             self.data
@@ -2573,6 +2681,72 @@ mod tests {
         assert!(p.rtp_wanted(4_000).is_empty(), "its chunk is let go");
         let out = p.command(&player(A, 0), &here, 5_000, "rtp").unwrap();
         assert!(matches!(&out[0], Out::Reply(_)), "no cooldown: {out:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn buyhome_escalating_prices_cap_persistence_and_burned_flow() {
+        let d = dir();
+        let mut eco = Economy::open(&d, super::super::smp_economy::Config::default()).unwrap();
+        let alex = player(A, 0);
+        eco.seen(A, &alex.name);
+        eco.adjust("seed", A, 12_000, "test").unwrap();
+
+        // Disabled by default.
+        let mut p_off = Places::open(&d, Config::default()).unwrap();
+        assert!(!p_off.config.extra_homes.enabled);
+        let out = p_off.buy_home_command(&mut eco, &alex, &["buy"]);
+        assert!(matches!(&out[0], Out::Error(e) if e.contains("not enabled")));
+
+        // Enable with 2 slots: 5000, 10000.
+        let mut cfg = Config::default();
+        cfg.extra_homes.enabled = true;
+        cfg.extra_homes.prices = vec![5000, 10_000];
+        let mut p = Places::open(&d, cfg.clone()).unwrap();
+        let base_limit = p.home_limit(A);
+
+        // Info check shows next slot price and does not charge.
+        let info = p.buy_home_command(&mut eco, &alex, &[]);
+        assert!(matches!(&info[0], Out::Reply(s) if s.contains("5,000") || s.contains("5000")));
+        assert_eq!(eco.balance(A), 12_000);
+
+        // Buy first slot (5,000).
+        let out = p.buy_home_command(&mut eco, &alex, &["buy"]);
+        assert!(matches!(&out[0], Out::Reply(s) if s.contains("Bought")));
+        assert_eq!(p.bought_homes(A), 1);
+        assert_eq!(p.home_limit(A), base_limit + 1);
+        assert_eq!(eco.balance(A), 7_000);
+        assert_eq!(eco.flows().burned.get("upgrade_home").copied(), Some(5_000));
+
+        // Insufficient funds for second slot (10,000 > 7,000).
+        let out = p.buy_home_command(&mut eco, &alex, &["buy"]);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("costs")));
+        assert_eq!(p.bought_homes(A), 1);
+        assert_eq!(eco.balance(A), 7_000);
+
+        // Top up and buy second slot (10,000).
+        eco.adjust("seed", A, 5_000, "test").unwrap();
+        let out = p.buy_home_command(&mut eco, &alex, &["buy"]);
+        assert!(matches!(&out[0], Out::Reply(s) if s.contains("Bought")));
+        assert_eq!(p.bought_homes(A), 2);
+        assert_eq!(p.home_limit(A), base_limit + 2);
+        assert_eq!(eco.balance(A), 2_000);
+        assert_eq!(
+            eco.flows().burned.get("upgrade_home").copied(),
+            Some(15_000)
+        );
+
+        // Cap enforced (only 2 slots configured).
+        eco.adjust("seed", A, 100_000, "test").unwrap();
+        let out = p.buy_home_command(&mut eco, &alex, &["buy"]);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("already bought all")));
+        assert_eq!(p.bought_homes(A), 2);
+
+        // Persistence across reload.
+        p.save(0).unwrap();
+        let reloaded = Places::open(&d, cfg).unwrap();
+        assert_eq!(reloaded.bought_homes(A), 2);
+        assert_eq!(reloaded.home_limit(A), base_limit + 2);
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -8,13 +8,37 @@
 // `claims.json`, written atomically. No game types. Added to the game as
 // `game::smp_claims`; also a module of this crate, for its tests.
 
-use super::smp_economy::{Out, Player};
+use super::smp_economy::{Economy, Out, Player, parse_amount};
 use super::smp_perm::May;
 use super::smp_places::Place;
 use super::smp_store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+/// Optional coin sink for buying extra claim chunks (`config.json`'s `claims.extra_chunks`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraChunksConfig {
+    pub enabled: bool,
+    /// Maximum extra chunks a player may buy.
+    pub max: u32,
+    /// Price of the first bought chunk.
+    pub base_price: i64,
+    /// Additional cost added for each previously bought chunk.
+    pub step_price: i64,
+}
+
+impl Default for ExtraChunksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max: 200,
+            base_price: 500,
+            step_price: 50,
+        }
+    }
+}
 
 /// `config.json`'s `claims` section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +62,8 @@ pub struct Config {
     pub no_new_claims_radius: i64,
     /// Dimensions covered by `no_new_claims_radius`.
     pub no_new_claims_dimensions: Vec<String>,
+    /// Optional coin sink for buying extra claim chunks (off by default).
+    pub extra_chunks: ExtraChunksConfig,
 }
 
 impl Default for Config {
@@ -54,6 +80,7 @@ impl Default for Config {
             free_axis_width: 0,
             no_new_claims_radius: 0,
             no_new_claims_dimensions: vec!["minecraft:overworld".into()],
+            extra_chunks: ExtraChunksConfig::default(),
         }
     }
 }
@@ -134,6 +161,8 @@ struct Data {
     chunks: BTreeMap<String, String>,
     /// The players each owner trusts, by UUID.
     trust: BTreeMap<String, BTreeSet<String>>,
+    /// Extra claim chunks bought via `/buyclaim`, by player UUID.
+    bought_chunks: BTreeMap<String, u32>,
 }
 
 pub struct Claims {
@@ -513,7 +542,16 @@ impl Claims {
             .collect()
     }
 
-    /// How many chunks a player may hold after `played` seconds here.
+    /// Extra claim chunks bought by `uuid` via `/buyclaim`.
+    pub fn bought_chunks(&self, uuid: u128) -> u32 {
+        self.data
+            .bought_chunks
+            .get(&smp_store::uuid_string(uuid))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// How many chunks a player may hold after `played` seconds here (playtime only).
     pub fn limit(&self, played: i64) -> usize {
         self.config
             .chunks
@@ -522,6 +560,122 @@ impl Claims {
             .map(|[_, n]| (*n).max(0) as usize)
             .next_back()
             .unwrap_or(0)
+    }
+
+    /// Total chunks `uuid` may hold (playtime limit + bought chunks).
+    pub fn limit_for(&self, uuid: u128, played: i64) -> usize {
+        self.limit(played)
+            .saturating_add(self.bought_chunks(uuid) as usize)
+    }
+
+    /// Escalating total cost of buying `count` extra claim chunks starting from `bought` already owned.
+    pub fn extra_chunk_cost(&self, bought: u32, count: u32) -> i64 {
+        let base = self.config.extra_chunks.base_price.max(0);
+        let step = self.config.extra_chunks.step_price.max(0);
+        let mut total = 0i64;
+        for i in 0..count {
+            let idx = i64::from(bought.saturating_add(i));
+            total = total.saturating_add(base.saturating_add(step.saturating_mul(idx)));
+        }
+        total
+    }
+
+    /// Runs `/buyclaim [buy [count]]`: shows next chunk price or burns coins via
+    /// `economy.adjust("upgrade_claim", ...)` to permanently add 1..=25 claim chunks.
+    pub fn buy_claim_command(
+        &mut self,
+        economy: &mut Economy,
+        me: &Player,
+        played: i64,
+        args: &[&str],
+    ) -> Vec<Out> {
+        if !self.config.enabled {
+            return vec![Out::Error("Claims are off on this server.".into())];
+        }
+        if !self.config.extra_chunks.enabled {
+            return vec![Out::Error(
+                "Extra claim chunks are not enabled on this server.".into(),
+            )];
+        }
+        let bought = self.bought_chunks(me.uuid);
+        let max = self.config.extra_chunks.max;
+        let remaining = max.saturating_sub(bought);
+        let held = self.held(me.uuid);
+        let limit = self.limit_for(me.uuid, played);
+        match args {
+            [] => {
+                if remaining == 0 {
+                    vec![Out::Reply(format!(
+                        "Claims: {held}/{limit} ({bought}/{max} extra bought). You have bought all available extra claim chunks."
+                    ))]
+                } else {
+                    let next = self.extra_chunk_cost(bought, 1);
+                    vec![Out::Reply(format!(
+                        "Claims: {held}/{limit} ({bought}/{max} extra bought). Next extra chunk costs {}. Run /buyclaim buy [count] to purchase (1-25 at once).",
+                        economy.money(next)
+                    ))]
+                }
+            }
+            ["buy"] | ["confirm"] => self.purchase_chunks(economy, me, played, 1),
+            ["buy", n] | ["confirm", n] => {
+                let Some(count) = parse_amount(n).and_then(|v| u32::try_from(v).ok()) else {
+                    return vec![Out::Error("Usage: /buyclaim [buy [count]]".into())];
+                };
+                self.purchase_chunks(economy, me, played, count)
+            }
+            _ => vec![Out::Error("Usage: /buyclaim [buy [count]]".into())],
+        }
+    }
+
+    fn purchase_chunks(
+        &mut self,
+        economy: &mut Economy,
+        me: &Player,
+        played: i64,
+        count: u32,
+    ) -> Vec<Out> {
+        if count == 0 || count > 25 {
+            return vec![Out::Error(
+                "Buy between 1 and 25 extra claim chunks at once.".into(),
+            )];
+        }
+        let bought = self.bought_chunks(me.uuid);
+        let max = self.config.extra_chunks.max;
+        let remaining = max.saturating_sub(bought);
+        if remaining == 0 {
+            return vec![Out::Error(format!(
+                "You have already bought all {max} extra claim chunks."
+            ))];
+        }
+        if count > remaining {
+            return vec![Out::Error(format!(
+                "You can only buy {remaining} more extra claim chunk(s) ({bought}/{max} bought)."
+            ))];
+        }
+        let cost = self.extra_chunk_cost(bought, count);
+        if cost <= 0 {
+            return vec![Out::Error("Extra claim chunks are not priced.".into())];
+        }
+        if economy.balance(me.uuid) < cost {
+            return vec![Out::Error(format!(
+                "{count} extra claim chunk(s) cost {}; you have {}.",
+                economy.money(cost),
+                economy.money(economy.balance(me.uuid))
+            ))];
+        }
+        if let Err(e) = economy.adjust("upgrade_claim", me.uuid, -cost, "") {
+            return vec![Out::Error(e)];
+        }
+        let key = smp_store::uuid_string(me.uuid);
+        let new_bought = bought.saturating_add(count);
+        self.data.bought_chunks.insert(key, new_bought);
+        self.changed = true;
+        let new_limit = self.limit_for(me.uuid, played);
+        vec![Out::Reply(format!(
+            "Bought {count} extra claim chunk(s) for {}! Claim limit is now {new_limit} ({new_bought}/{max} extra bought). Balance: {}",
+            economy.money(cost),
+            economy.money(economy.balance(me.uuid))
+        ))]
     }
 
     /// The claims' commands; None for another command. `at` is where the
@@ -573,10 +727,17 @@ impl Claims {
                     self.config.no_new_claims_radius
                 ))],
                 None => {
-                    let (held, limit) = (self.held(me.uuid), self.limit(played));
+                    let (held, limit) = (self.held(me.uuid), self.limit_for(me.uuid, played));
                     if held >= limit {
+                        let extra_hint = if self.config.extra_chunks.enabled
+                            && self.bought_chunks(me.uuid) < self.config.extra_chunks.max
+                        {
+                            ", buy more with /buyclaim,"
+                        } else {
+                            ""
+                        };
                         vec![Out::Error(format!(
-                            "You hold {held} of {limit} chunks: play longer for more, or /unclaim one."
+                            "You hold {held} of {limit} chunks: play longer for more{extra_hint} or /unclaim one."
                         ))]
                     } else {
                         self.data.chunks.insert(key(here, cx, cz), me_key);
@@ -667,7 +828,7 @@ impl Claims {
                     Out::Reply(format!(
                         "Your chunks ({} of {}): {}",
                         mine.len(),
-                        self.limit(played),
+                        self.limit_for(me.uuid, played),
                         if mine.is_empty() {
                             "none, /claim where you stand".into()
                         } else {
@@ -849,7 +1010,11 @@ mod tests {
             ..Config::default()
         };
         let mut c = Claims::open(&d, config).unwrap();
-        assert_eq!(c.clear_free_zone().len(), 1, "only the one touching x 32..47");
+        assert_eq!(
+            c.clear_free_zone().len(),
+            1,
+            "only the one touching x 32..47"
+        );
         let ow = "minecraft:overworld";
         assert_eq!(c.owner(ow, 40, 4808), None);
         assert_eq!(c.owner(ow, 4808, -56), Some(A));
@@ -866,7 +1031,12 @@ mod tests {
             assert!(refused(claim(&mut c, x, z)), "{x} {z}");
         }
         // Just outside on each side: chunk 3 (x 48 to 63) and chunk -4 (x -64 to -49).
-        for (x, z) in [(48.0, 5000.0), (-49.0, 5000.0), (5000.0, 48.0), (5000.0, -49.0)] {
+        for (x, z) in [
+            (48.0, 5000.0),
+            (-49.0, 5000.0),
+            (5000.0, 48.0),
+            (5000.0, -49.0),
+        ] {
             assert!(!refused(claim(&mut c, x, z)), "{x} {z}");
         }
         // Every dimension.
@@ -1628,6 +1798,93 @@ mod tests {
         assert!(matches!(&out[0], Out::Reply(r) if r.starts_with("Unclaimed this chunk")));
         assert_eq!(c.owner(ow, 1600, 1600), None);
 
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn buyclaim_escalating_prices_cap_persistence_and_burned_flow() {
+        let d = dir();
+        let mut eco = Economy::open(&d, super::super::smp_economy::Config::default()).unwrap();
+        let alex = player(A, 0);
+        eco.seen(A, &alex.name);
+        eco.adjust("seed", A, 2_000, "test").unwrap();
+
+        // Disabled by default.
+        let mut c_off = Claims::open(&d, Config::default()).unwrap();
+        assert!(!c_off.config.extra_chunks.enabled);
+        let out = c_off.buy_claim_command(&mut eco, &alex, 0, &["buy"]);
+        assert!(matches!(&out[0], Out::Error(e) if e.contains("not enabled")));
+
+        // Enable with max = 5, base = 500, step = 50.
+        // Prices: #0 = 500, #1 = 550, #2 = 600, #3 = 650, #4 = 700.
+        let cfg = Config {
+            extra_chunks: ExtraChunksConfig {
+                enabled: true,
+                max: 5,
+                base_price: 500,
+                step_price: 50,
+            },
+            ..Config::default()
+        };
+        let mut c = Claims::open(&d, cfg.clone()).unwrap();
+        let base_limit = c.limit(0);
+        assert_eq!(c.limit_for(A, 0), base_limit);
+
+        // Info check shows next chunk price without charging.
+        let info = c.buy_claim_command(&mut eco, &alex, 0, &[]);
+        assert!(matches!(&info[0], Out::Reply(s) if s.contains("500")));
+        assert_eq!(eco.balance(A), 2_000);
+
+        // Buy 3 chunks: 500 + 550 + 600 = 1,650.
+        let out = c.buy_claim_command(&mut eco, &alex, 0, &["buy", "3"]);
+        assert!(matches!(&out[0], Out::Reply(s) if s.contains("Bought 3")));
+        assert_eq!(c.bought_chunks(A), 3);
+        assert_eq!(c.limit_for(A, 0), base_limit + 3);
+        assert_eq!(eco.balance(A), 350);
+        assert_eq!(
+            eco.flows().burned.get("upgrade_claim").copied(),
+            Some(1_650)
+        );
+
+        // Insufficient funds for 1 more chunk (650 > 350).
+        let out = c.buy_claim_command(&mut eco, &alex, 0, &["buy", "1"]);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("cost")));
+        assert_eq!(c.bought_chunks(A), 3);
+
+        // Top up and test count > remaining (3 left? no, 2 left).
+        eco.adjust("seed", A, 10_000, "test").unwrap();
+        let out = c.buy_claim_command(&mut eco, &alex, 0, &["buy", "3"]);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("only buy 2")));
+
+        // Reject 0 and > 25.
+        assert!(matches!(
+            &c.buy_claim_command(&mut eco, &alex, 0, &["buy", "0"])[0],
+            Out::Error(_)
+        ));
+        assert!(matches!(
+            &c.buy_claim_command(&mut eco, &alex, 0, &["buy", "26"])[0],
+            Out::Error(_)
+        ));
+
+        // Buy final 2 chunks: 650 + 700 = 1,350.
+        let out = c.buy_claim_command(&mut eco, &alex, 0, &["buy", "2"]);
+        assert!(matches!(&out[0], Out::Reply(s) if s.contains("Bought 2")));
+        assert_eq!(c.bought_chunks(A), 5);
+        assert_eq!(c.limit_for(A, 0), base_limit + 5);
+        assert_eq!(
+            eco.flows().burned.get("upgrade_claim").copied(),
+            Some(3_000)
+        );
+
+        // Cap enforced.
+        let out = c.buy_claim_command(&mut eco, &alex, 0, &["buy"]);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("already bought all 5")));
+
+        // Persistence across reload.
+        c.save().unwrap();
+        let reloaded = Claims::open(&d, cfg).unwrap();
+        assert_eq!(reloaded.bought_chunks(A), 5);
+        assert_eq!(reloaded.limit_for(A, 0), base_limit + 5);
         let _ = std::fs::remove_dir_all(d);
     }
 }

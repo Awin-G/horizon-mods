@@ -85,12 +85,12 @@ impl Part {
             "ah" => Part::Auction,
             "trade" => Part::Trades,
             "coinflip" | "lottery" | "casino" => Part::Gambling,
-            "claim" | "unclaim" | "claims" | "trust" | "untrust" => Part::Claims,
+            "claim" | "unclaim" | "claims" | "trust" | "untrust" | "buyclaim" => Part::Claims,
             "sidebar" => Part::Board,
             "nick" | "realname" => Part::Nicks,
-            "spawn" | "setspawn" | "home" | "sethome" | "delhome" | "homes" | "warp" | "warps"
-            | "setwarp" | "delwarp" | "tpa" | "tpaccept" | "tpdeny" | "rules" | "back"
-            | "playtime" | "rtp" | "wild" => Part::Places,
+            "spawn" | "setspawn" | "home" | "sethome" | "delhome" | "homes" | "buyhome"
+            | "warp" | "warps" | "setwarp" | "delwarp" | "tpa" | "tpaccept" | "tpdeny"
+            | "rules" | "back" | "playtime" | "rtp" | "wild" => Part::Places,
             _ => return None,
         })
     }

@@ -181,7 +181,7 @@ fn claims(look: &Lookup, uuid: u128, name: &str) -> Vec<Line> {
         "{name}'s claims: {} in {} (may hold {}).",
         count(chunks.len(), "chunk"),
         count(all.len(), "area"),
-        c.limit(played)
+        c.limit_for(uuid, played)
     ))];
     for (dimension, area) in &all {
         let min_x = area.iter().map(|c| c.0).min().unwrap_or(0) * 16;
