@@ -69,6 +69,11 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("invsee-nothing-moved", "&cNothing moved: {error}."),
     ("invsee-title", "{player}'s inventory"),
     ("endersee-title", "{player}'s ender chest"),
+    ("invsee-status-online", "online"),
+    ("invsee-status-offline", "offline"),
+    ("invsee-console-header", "{title} ({status}):"),
+    ("invsee-console-slot", "slot {slot}: {count}x {item}"),
+    ("invsee-console-empty", "(empty)"),
     ("invsee-close", "&cClose"),
     ("invsee-offhand", "&7Off hand →"),
     (

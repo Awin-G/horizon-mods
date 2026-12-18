@@ -167,7 +167,7 @@ impl World<Held> for GameWorld<'_> {
 /// since inventories can't be reached while the asking player is the one acting.
 pub fn ask(host: &mut dyn ServerHost, actor: &Actor, target: u128, name: &str, kind: Kind) {
     let Some(viewer) = actor.uuid else {
-        return actor.answer(host, "needs-player", &[]);
+        return console_summary(host, actor, target, name, kind);
     };
     // Your own inventory would move stacks into itself; your own ender chest is a second
     // container, so you may open it.
@@ -185,6 +185,62 @@ pub fn ask(host: &mut dyn ServerHost, actor: &Actor, target: u128, name: &str, k
         s.invsee_pending
             .push((viewer, target, name.to_owned(), kind));
     });
+}
+
+/// Console/RCON inventory inspection using the same snapshot source as the menu.
+fn console_summary(host: &mut dyn ServerHost, actor: &Actor, target: u128, name: &str, kind: Kind) {
+    if !actor.may_act_on(host, target) {
+        return actor.answer(host, "rank", &[("player", name)]);
+    }
+    if kind == Kind::Player && state::with(|s| s.modes.holds(target)) == Some(true) {
+        return actor.answer(host, "invsee-staff-mode", &[("player", name)]);
+    }
+    let snapshot = match host.server_player_inventory(target, game_kind(kind)) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            actor.answer(
+                host,
+                "invsee-failed",
+                &[("player", name), ("error", &error.to_string())],
+            );
+            return;
+        }
+    };
+    let label = if kind == Kind::Player {
+        "invsee-title"
+    } else {
+        "endersee-title"
+    };
+    let title = state::plain(label, &[("player", name)]);
+    let status_key = if snapshot.online {
+        "invsee-status-online"
+    } else {
+        "invsee-status-offline"
+    };
+    let status = state::plain(status_key, &[]);
+    actor.answer(
+        host,
+        "invsee-console-header",
+        &[("title", &title), ("status", &status)],
+    );
+    let mut any = false;
+    for (slot, stack) in snapshot.slots.into_iter().enumerate() {
+        let Some(stack) = stack else { continue };
+        any = true;
+        let id = stack.item().id(host);
+        actor.answer(
+            host,
+            "invsee-console-slot",
+            &[
+                ("slot", &slot.to_string()),
+                ("count", &stack.count().to_string()),
+                ("item", &id),
+            ],
+        );
+    }
+    if !any {
+        actor.answer(host, "invsee-console-empty", &[]);
+    }
 }
 
 fn cells(host: &dyn ServerHost, viewer: u128) -> Vec<Option<ItemStack>> {
@@ -1285,7 +1341,8 @@ mod tests {
     use mod_api::__private::parts_installation::{item_key, item_key_slot};
     use mod_api::prelude::{
         ItemsHost, KeysBackend, LivingHost, MenusServerHost, ModStateServerHost, PlayersBackend,
-        PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost, TextHost,
+        PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost,
+        ServicesServerHost, TextHost,
     };
     use mod_api::testing::FakeHost;
     use mod_api::{
@@ -1308,6 +1365,7 @@ mod tests {
         fake: FakeHost,
         level: LevelRef,
         players: HashMap<u128, RegionPlayer>,
+        saved: HashMap<u128, RegionPlayer>,
         next_window: i32,
     }
 
@@ -1317,6 +1375,7 @@ mod tests {
                 fake: FakeHost::new(),
                 level: LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD),
                 players: HashMap::new(),
+                saved: HashMap::new(),
                 next_window: 1,
             }
         }
@@ -1384,6 +1443,35 @@ mod tests {
         }
     }
     impl PlayersServerHost for RegionInvseeHost {
+        fn server_player_inventory(
+            &mut self,
+            uuid: u128,
+            kind: PlayerInventoryKind,
+        ) -> Result<mod_api::PlayerInventorySnapshot, mod_api::PlayerInventoryError> {
+            let (player, online) = if let Some(player) = self.players.get(&uuid) {
+                (player, true)
+            } else {
+                (
+                    self.saved
+                        .get(&uuid)
+                        .ok_or(mod_api::PlayerInventoryError::NoSavedPlayer)?,
+                    false,
+                )
+            };
+            let slots = match kind {
+                PlayerInventoryKind::Player => player.inv.clone(),
+                PlayerInventoryKind::Ender => player.ender.clone(),
+                _ => return Err(mod_api::PlayerInventoryError::InvalidStack),
+            };
+            Ok(mod_api::PlayerInventorySnapshot::new(slots, online))
+        }
+        fn profile_by_name(&self, name: &str) -> Option<mod_api::GameProfile> {
+            self.players
+                .iter()
+                .chain(&self.saved)
+                .find(|(_, player)| player.name.eq_ignore_ascii_case(name))
+                .map(|(&uuid, player)| mod_api::GameProfile::new(uuid, player.name.clone(), vec![]))
+        }
         fn operator_level(&self, uuid: u128) -> Option<u8> {
             Some(if uuid == 1 { 4 } else { 0 })
         }
@@ -1442,7 +1530,26 @@ mod tests {
             }
         }
     }
-    mod_api::impl_server_host_areas!(RegionInvseeHost, except(menus, mod_state, players));
+    impl mod_api::Players for RegionInvseeHost {
+        fn player_by_name(&self, name: &str) -> Option<PlayerRef> {
+            self.players
+                .iter()
+                .find(|(_, player)| player.name.eq_ignore_ascii_case(name))
+                .map(|(&uuid, _)| Self::pref(uuid))
+        }
+    }
+    impl ServicesServerHost for RegionInvseeHost {
+        fn commands(&mut self) -> &mut dyn mod_api::Commands {
+            self.fake.commands()
+        }
+        fn players(&self) -> &dyn mod_api::Players {
+            self
+        }
+    }
+    mod_api::impl_server_host_areas!(
+        RegionInvseeHost,
+        except(menus, mod_state, players, services)
+    );
 
     impl Backend for RegionInvseeHost {}
     impl KeysBackend for RegionInvseeHost {
@@ -1544,6 +1651,65 @@ mod tests {
         }
     }
     mod_api::impl_backend_mut_areas!(RegionInvseeHost, except(players));
+
+    #[test]
+    fn console_inspects_live_inventory_and_offline_ender_chest_without_menus() {
+        let _serial = state::test_serial();
+        let dir = crate::store::scratch("console-invsee");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        let mut host = RegionInvseeHost::new();
+        host.add(2, "Live", true);
+        host.add(3, "Away", true);
+        host.players.get_mut(&2).unwrap().inv[4] = ItemStack::new(item_key(1), 5);
+        let mut offline = host.players.remove(&3).unwrap();
+        offline.ender[26] = ItemStack::new(item_key(2), 3);
+        host.saved.insert(3, offline);
+        let source = mod_api::CommandSource::Console {
+            permission: mod_api::PermissionLevel::Owners,
+        };
+        for (command, player) in [("invsee", "Live"), ("endersee", "Away")] {
+            let invocation = mod_api::CommandInvocation::new(
+                vec![command.to_owned()],
+                vec![mod_api::CommandArgument::new(
+                    "player".to_owned(),
+                    mod_api::CommandArgumentValue::String(player.to_owned()),
+                )],
+                DimensionKey::OVERWORLD,
+                [0.0; 3],
+            );
+            assert!(crate::command::run(&mut host, &source, &invocation));
+        }
+        let feedback: Vec<String> = host.fake.commands.feedback.iter().map(plain_text).collect();
+        assert_eq!(
+            feedback,
+            [
+                "Live's inventory (online):",
+                "slot 4: 5x minecraft:diamond",
+                "Away's ender chest (offline):",
+                "slot 26: 3x minecraft:emerald",
+            ],
+        );
+        assert!(host.players[&2].open_window.is_none());
+        assert_eq!(state::with(|s| s.invsee_pending.len()), Some(0));
+        state::set(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn plain_text(text: &Text) -> String {
+        let mut out = match &text.content {
+            mod_api::text::TextContent::Literal(s) => s.clone(),
+            _ => String::new(),
+        };
+        for child in &text.children {
+            out.push_str(&plain_text(child));
+        }
+        out
+    }
 
     #[test]
     fn cross_region_invsee_opens_takes_puts_and_refunds_without_loss_or_dupe() {

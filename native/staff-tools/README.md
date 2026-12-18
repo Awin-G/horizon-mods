@@ -25,7 +25,11 @@ with operator levels, and with a permission handler such as `permissions` when o
 
 Social spy shows what a player typed, even when another mod (a mute) then refuses it.
 
-**Dedicated server console & RCON.** Non-interactive inspection and admin commands (`/reports [page]`, `/vanish list`, `/freeze`, `/unfreeze`, `/freeze list`, `/sc <message>`, `/staff lastpos <player>`, `/staff log [player] [page]`, `/staff purge <player>`) work directly from the console or RCON with command feedback; player-only toggles and menus answer `Only a player can do this.` cleanly.
+**Dedicated server console & RCON.** `/invsee <player>` and `/endersee <player>` list occupied slots and item counts
+in command feedback instead of opening a menu. The header tells you whether the snapshot is from a player online or
+their saved inventory. The listings are read-only. Non-interactive commands such as `/reports [page]`, `/vanish list`,
+`/freeze`, `/unfreeze`, `/freeze list`, `/sc <message>`, `/staff lastpos <player>`, `/staff log [player] [page]`,
+and `/staff purge <player>` also work from the console or RCON.
 
 **Rank protection.** You can freeze, unfreeze, invsee, endersee or purge only a player whose rank is strictly below
 yours. With the `permissions` mod, the rank is `permissions.weight`: the highest weight of the player's roles, or,
