@@ -25,8 +25,9 @@ any server: the server sends them nothing.
 ## Config
 
 `config/voicechat_server.toml`, beside `server.properties`, written with its defaults the first time the server
-starts. A `config/voicechat-server.json` from the legacy `.hnmod` is read once, if the new file isn't there yet, and
-its values carried over. A file that doesn't read leaves the mod off, with an error in the log.
+starts. The SDK only lets a mod read config files named after its id, so to carry the settings of the legacy `.hnmod`
+over, rename its `config/voicechat-server.json` to `config/voicechat_server.json` before the first start: it is read
+once, if the new file isn't there yet. A file that doesn't read leaves the mod off, with an error in the log.
 
 | Key | Default | |
 |---|---|---|

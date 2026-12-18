@@ -1,12 +1,13 @@
 //! `config/voicechat_server.toml`, written with its defaults the first time the server starts. The
-//! `config/voicechat-server.json` of the legacy `.hnmod` is read once when the new file is not there
-//! yet, and its values carried over.
+//! JSON of the legacy `.hnmod` is read once when the new file is not there yet, and its values carried
+//! over. The SDK only lets a mod read config files named after its id, so the legacy
+//! `config/voicechat-server.json` has to be renamed to `config/voicechat_server.json` first.
 use mod_api::{ConfigFileError, ConfigPath, ServerHost};
 
 use crate::relay::Config;
 
 const FILE: &str = "voicechat_server.toml";
-const LEGACY: &str = "voicechat-server.json";
+const LEGACY: &str = "voicechat_server.json";
 
 /// The file as written: every key at its value, with what it does.
 pub(crate) fn render(config: &Config) -> String {
@@ -70,10 +71,10 @@ pub(crate) fn load(host: &dyn ServerHost) -> Result<Config, String> {
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{FILE}: {e}"))?;
         return parse(text).map_err(|e| format!("{FILE}: {e}"));
     }
-    // A legacy file that does not read is left alone and the defaults apply, as it always was.
-    let config = read(host, LEGACY)
-        .ok()
-        .flatten()
+    // An absent legacy file means the defaults. One the host refuses to read is an error, so the
+    // defaults are not written over settings that were never seen. One that is not valid JSON is
+    // left alone and the defaults apply, as it always was.
+    let config = read(host, LEGACY)?
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
         .unwrap_or_default();
     let path = ConfigPath::new(FILE).map_err(|e| e.to_string())?;

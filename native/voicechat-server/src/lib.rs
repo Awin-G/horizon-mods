@@ -195,8 +195,8 @@ fn status() -> Vec<Text> {
     let state = state();
     let (colour, label) = match (&state.config, &state.relay) {
         (None, _) => ("red", "off (config does not read)"),
-        (Some(c), _) if !c.enabled => ("yellow", "off (enabled = false)"),
         (_, Relay::Running(_)) => ("green", "running"),
+        (Some(c), _) if !c.enabled => ("yellow", "off (enabled = false)"),
         (_, Relay::Failed(_)) => ("red", "port not open"),
         (_, Relay::Off) => ("green", "waiting for the first client"),
     };
@@ -220,6 +220,12 @@ fn status() -> Vec<Text> {
             ("dark_gray", " · "),
             ("white", &format!("{} groups", stats.groups)),
         ]));
+        if state.config.as_ref().is_some_and(|c| !c.enabled) {
+            lines.push(parts(&[(
+                "yellow",
+                "  enabled = false is set: the relay stops at the next restart",
+            )]));
+        }
     }
     lines
 }
