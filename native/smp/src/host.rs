@@ -667,7 +667,7 @@ impl<'a> Game<'a> {
 use mod_api::{Compound, Tag};
 
 /// A text component as NBT (`{text, italic: false, color}`: a name or lore line that isn't in italics).
-fn component(text: &str, color: &str) -> Tag {
+pub(crate) fn component(text: &str, color: &str) -> Tag {
     let mut c = Compound::new();
     c.insert("text".into(), Tag::String(text.into()));
     c.insert("italic".into(), Tag::Byte(0));

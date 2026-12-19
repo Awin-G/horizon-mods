@@ -53,6 +53,7 @@ header and footer).
 | `/back` | back to where you died, or where your last teleport took you from (warmup and cooldown as any teleport) |
 | `/playtime [player]` | how long you (or a player who is on) have played here |
 | `/claim`, `/claim info`, `/unclaim` | claims the chunk you stand in (all its height), says whose it is, frees it (`smp.claims.override`: anyone's) |
+| `/chunkloader` | buy a first Chunk Loader or manage placed loaders, prepaid time and refunds |
 | `/claim settings` | opens a chest menu of 20 toggles for all your land: click a toggle (or its dye below it) to turn it on or off; saved at once. They apply to visitors only (anyone but you, those you `/trust`, your team when `/claim trust-team` is on, and holders of `smp.claims.override`); members keep full access. See *Claim settings* under Claims |
 | `/claim show` | toggles walls for you only, until you toggle it off: full-height translucent walls (text displays only your client holds) on every border between claims within four chunks of you, seen from far away. Green is yours or a trusting owner's, red someone else's, free land is not drawn; the chunks of one claim share a single outer wall |
 | `/claims` | your claim areas, one line each under a dimension heading, how many chunks you may hold, and who you trust |
@@ -291,6 +292,26 @@ Overworld it refuses. The chunks it forced are let go 10 s after the landing, or
 stopped first; a chunk an operator forced already is used and left forced. `/back` returns from it as from any teleport.
 
 **Random start.** A player who joins for the first time, with no spawn point (bed, respawn anchor or command), starts at a random spot on `/rtp`'s ring, at once: no warmup, no cooldown, and moving doesn't call it off. The game's join hook (`player_spawn_location`) asks the terrain generator for dry land on the ring and places the player there, so they never appear at the world spawn and no teleport follows; once that chunk is loaded it is checked (trees, lava and cacti come with the decoration), and a spoiled spot is replaced by a regular `/rtp` search. Where the game cannot tell the terrain, the player is placed at the world spawn and sent when the land has loaded. Every death after that sends a player without a spawn point the SMP has seen set to a random spot, including veterans: a bed set before this feature isn't known to it, so it is overridden until the player sleeps in a bed again (or sets an anchor). Players with one it has seen are left where vanilla puts them. A random start happens only in the Overworld. It is not a teleport of the player's own: it leaves `/back` where it was (after a death, the place they died, which the SMP notes as the death happens, even when they respawn before its next look) and starts no teleport cooldown. A newcomer's first start starts no `/rtp` cooldown either; a respawn's does, so dying over and over is no free `/rtp`.
+
+**Chunk loaders.** Buy a reusable Chunk Loader in Market → Special for 1,000 coins
+by default. Place it in a chunk you own or are trusted on. Right-click it
+with an empty hand and click the gold ingot to pay for two hours and start the loader.
+Each further click adds up to two hours. The last click only buys the space left.
+Use `/chunkloader` to pause, resume or withdraw the deposit. The landowner can also pause or withdraw.
+Withdrawing, breaking the loader, removing trust or changing owners refunds unused coins to the payer.
+Mining with a pickaxe drops the reusable Chunk Loader.
+
+In `config.json`, `chunk_loaders.enabled` enables loaders alongside claims and the economy.
+`coins_per_hour` defaults to 1000 and `capacity_hours` to 12. Charges round up to whole coins
+and refunds round down from the exact remaining seconds. Deposits stay in the economy's
+`chunk_loaders` pool until spent or refunded. Each entry in `chunk_loaders.slot_hours`
+unlocks a personal slot after that many non-AFK hours. The menu shows the time to the next slot.
+Each funded loader uses one of the payer's slots, including while paused or ready.
+Claims also use non-AFK hours. Existing chunks stay protected when an owner exceeds their
+allowance. They can claim again when their allowance exceeds the number they hold.
+`label_range` defaults to 16 blocks (0 hides labels).
+A loader marked **Ready** keeps its prepaid time while another source already simulates the chunk.
+While **In use** it spends one second for each 20 verified server ticks. Natural mob spawning needs a player.
 
 **Claim settings.** `/claim settings` opens a chest menu of 20 toggles, one set for all of an owner's chunks, saved in
 `claims.json`. They apply to visitors only; the owner, players they trust, their team (`/claim trust-team`) and holders of

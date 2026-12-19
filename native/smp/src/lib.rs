@@ -14,6 +14,7 @@ mod casino_glue;
 mod claims_glue;
 mod command_line;
 mod glue;
+mod loader_labels;
 pub mod nbt_codec;
 mod perm_glue;
 mod ping_glue;
@@ -49,6 +50,13 @@ fn cancel(canceled: bool) -> Flow {
 impl Hooks for Mod {
     /// `/rtp` holds the chunks it looks at under a ticket of its own.
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        let lodestone = r.block_key("minecraft:lodestone");
+        r.block_part(lodestone, glue::loaders::Lodestone);
+        let item = r.item_key("minecraft:lodestone");
+        let _ = glue::loaders::ITEM.set(item);
+        r.item_part(item, glue::loaders::LoaderItem);
+        let _ = glue::loaders::TICKETS
+            .set(r.register_ticket_controller(glue::loaders::CONTROLLER, false));
         let _ = host::TICKETS.set(r.register_ticket_controller("smp:rtp", false));
     }
 
@@ -285,6 +293,15 @@ impl Hooks for Mod {
         glue::menu_closed(&mut Game::new(host), event.uuid, event.window);
     }
 
+    fn block_drops(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::BlockDropsEvent<'_>,
+    ) -> Flow {
+        glue::loaders::drops(level, event);
+        Flow::Continue
+    }
+
     /// A player breaks a block: kept out of the land others claimed.
     fn break_block(
         &self,
@@ -319,6 +336,14 @@ impl Hooks for Mod {
             event.click.pos,
             &mut canceled,
         );
+        if !canceled
+            && event.click.hand == mod_api::Hand::Main
+            && event.click.stack.is_none()
+            && glue::loaders::interact(&mut Game::new(host), event.click.player, event.click.pos)
+        {
+            *event.cancellation_result = InteractionResult::Success;
+            return Flow::Cancel;
+        }
         cancel(canceled && !event.cancelled)
     }
 
@@ -403,6 +428,9 @@ impl Hooks for Mod {
             event.state,
             &mut claimed,
         );
+        if !claimed && glue::loaders::refuse_placement(&mut game, event) {
+            return Flow::Cancel;
+        }
         cancel(claimed && !event.cancelled)
     }
 
@@ -519,7 +547,8 @@ impl Hooks for Mod {
         let landing: Vec<[i32; 3]> = event.push.iter().map(step).collect();
         let piston = [event.piston.x, event.piston.y, event.piston.z];
         cancel(
-            !glue::world_allows(&dimension, piston, &kept, None)
+            glue::loaders::blocks_piston(&dimension, &kept)
+                || !glue::world_allows(&dimension, piston, &kept, None)
                 || !glue::world_allows(
                     &dimension,
                     piston,

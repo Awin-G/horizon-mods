@@ -1080,6 +1080,7 @@ mod tests {
                 market_menus: Default::default(),
                 rtp_menus: Default::default(),
                 claim_menus: Default::default(),
+                loaders: Default::default(),
                 order_menus: Default::default(),
                 quotes: Default::default(),
                 market_web: 0,

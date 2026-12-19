@@ -1,5 +1,5 @@
 //! Market page state, listing snapshots and fixed chest coordinates.
-use super::smp_market::{self, Market};
+use super::smp_market::{self, LOADER, Market};
 use super::smp_orderbook::Summary;
 use super::smp_shop::Config as ShopConfig;
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,12 @@ pub struct Prices {
     pub held: u32,
 }
 pub type ActiveItems<'a> = BTreeMap<&'a str, Summary>;
+
+impl Prices {
+    fn available(&self, market: &Market, id: &str) -> bool {
+        market.config.items.contains_key(id) || (id == LOADER && self.live.contains_key(LOADER))
+    }
+}
 
 pub const ROWS: u8 = 6;
 // The orange divider runs between the seven product columns and the controls.
@@ -279,6 +285,7 @@ impl Draft {
 #[serde(default)]
 pub struct Profile {
     pub favorites: BTreeSet<String>,
+    pub loader_favorite_initialized: bool,
     pub sort: Sort,
     pub my_orders: OrderPreferences,
     pub auction_sort: usize,
@@ -408,6 +415,7 @@ pub enum Click {
 pub fn categories(
     shop: &ShopConfig,
     market: &super::smp_market::Config,
+    loaders: bool,
 ) -> Vec<(String, String, Vec<String>)> {
     let mut out: Vec<(String, String, Vec<String>)> = shop
         .categories
@@ -433,6 +441,13 @@ pub fn categories(
         .collect();
     if !other.is_empty() {
         out.push(("minecraft:bundle".into(), "Other".into(), other));
+    }
+    if loaders {
+        out.push((
+            "minecraft:end_crystal".into(),
+            "Special".into(),
+            vec![LOADER.into()],
+        ));
     }
     out
 }
@@ -573,7 +588,7 @@ impl Menus {
         let mut items: Vec<String> = match origin {
             Origin::Favorites => self
                 .favorites(uuid)
-                .filter(|id| market.config.items.contains_key(*id))
+                .filter(|id| prices.available(market, id))
                 .cloned()
                 .collect(),
             Origin::Category(c) => cats.get(c).map(|c| c.2.clone()).unwrap_or_default(),
@@ -716,7 +731,17 @@ impl Menus {
             _ => None,
         };
         if let Some((origin, p)) = list {
-            let cats = categories(shop, &market.config);
+            let cats = categories(shop, &market.config, prices.live.contains_key(LOADER));
+            cells[TYPE] = Cell::Catalog(Catalog::Picker);
+            // Special is a single server offer. Keep the player's market filters for Back.
+            if let Origin::Category(c) = origin
+                && let Some((_, name, ids)) = cats.get(c)
+                && ids.as_slice() == [LOADER]
+            {
+                *p = 0;
+                cells[product_slot(0)] = Cell::Item(LOADER.into());
+                return (cells, name.clone());
+            }
             let items = self.listing(&cats, market, uuid, origin, active, prices);
             let all = origin == Origin::Search && prefs.query.is_empty();
             let pages = items.len().div_ceil(PER_PAGE).max(1);
@@ -733,7 +758,6 @@ impl Menus {
             } else {
                 label.into()
             };
-            cells[TYPE] = Cell::Catalog(Catalog::Picker);
             for (i, id) in items
                 .into_iter()
                 .skip(*p * PER_PAGE)
@@ -744,9 +768,7 @@ impl Menus {
             }
             if cells[product_slot(0)] == Cell::Empty {
                 cells[GRID_CENTER] = if origin == Origin::Favorites
-                    && self
-                        .favorites(uuid)
-                        .all(|id| !market.config.items.contains_key(id))
+                    && self.favorites(uuid).all(|id| !prices.available(market, id))
                 {
                     Cell::EmptyFavorites
                 } else {
@@ -802,7 +824,8 @@ impl Menus {
                 cells[SELL_ALL] = Cell::SellAll(id.clone());
             }
         } else if let Page::Categories(index) = page {
-            let cats = categories(shop, &market.config);
+            let special = prices.live.contains_key(LOADER);
+            let cats = categories(shop, &market.config, special);
             let pages = cats.len().div_ceil(PER_PAGE).max(1);
             *index = (*index).min(pages - 1);
             if pages > 1 {
@@ -813,8 +836,14 @@ impl Menus {
             }
             let start = *index * PER_PAGE;
             let visible = (cats.len() - start).min(PER_PAGE);
+            // The two 3x3 groups leave the centre free for Special.
+            let center_special = special && start + visible == cats.len() && visible == 19;
             for (i, (icon, name, _)) in cats.into_iter().skip(start).take(visible).enumerate() {
-                let slot = category_slot(i, visible);
+                let slot = if center_special && i == visible - 1 {
+                    GRID_CENTER
+                } else {
+                    category_slot(i, visible - usize::from(center_special))
+                };
                 cells[slot] = Cell::Catalog(Catalog::Category(icon, name, start + i));
             }
             cells[TYPE] = Cell::Catalog(Catalog::All);
@@ -994,7 +1023,7 @@ impl Menus {
         if !market.config.items.contains_key(id) {
             return None;
         }
-        let cats = categories(shop, &market.config);
+        let cats = categories(shop, &market.config, prices.live.contains_key(LOADER));
         let c = cats
             .iter()
             .position(|c| c.2.iter().any(|i| i == id))

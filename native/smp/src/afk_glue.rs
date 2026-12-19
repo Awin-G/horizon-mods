@@ -1,7 +1,7 @@
 //! AFK disconnects and reconnect checks. Only the owning region can tell
 //! whether a disconnect succeeded. Forwarding to it would only confirm delivery.
 
-use super::{Game, INTERACTIONS, NativeServerPlayer, Out, Part, Smp, smp_store, state};
+use super::{Game, INTERACTIONS, NativeServerPlayer, Out, Part, Smp, loaders, smp_store, state};
 use crate::smp_presence::AfkAction;
 use mod_api::{
     GameMode, LevelRef, PermissionError, PermissionNode, PermissionValue, PermissionValueType,
@@ -25,6 +25,13 @@ fn staff(host: &mut dyn ServerHost, uuid: u128) -> bool {
         })
 }
 
+fn message(mut line: String, loaders_enabled: bool) -> String {
+    if loaders_enabled {
+        line.push_str("\nUse /chunkloader to keep a chunk active while offline.");
+    }
+    line
+}
+
 pub(super) fn escalate(
     game: &mut Game<'_>,
     smp: &mut Smp,
@@ -32,12 +39,15 @@ pub(super) fn escalate(
     now: i64,
     out: &mut Vec<Out>,
 ) {
+    let loaders_enabled = loaders::enabled(smp);
     let Ok(pr) = &mut smp.presence else { return };
     smp.region.afk_kicks.clear();
     for player in players {
         let uuid = player.uuid;
         match pr.afk_action(uuid, now, || player.game_mode == 3 || staff(game.h, uuid)) {
-            Some(AfkAction::Warn(line)) => out.push(Out::Tell(uuid, line)),
+            Some(AfkAction::Warn(line)) => {
+                out.push(Out::Tell(uuid, message(line, loaders_enabled)))
+            }
             Some(AfkAction::Kick) => {
                 smp.region.afk_kicks.insert(uuid, player.entity_id);
             }
@@ -54,10 +64,12 @@ pub(crate) fn login_denial(host: &mut dyn ServerHost, uuid: u128) -> Option<Stri
         if !smp.switches.on(Part::Presence) {
             return None;
         }
-        smp.presence
+        let line = smp
+            .presence
             .as_ref()
             .ok()?
-            .login_denial(uuid, crate::now_ms())?
+            .login_denial(uuid, crate::now_ms())?;
+        message(line, loaders::enabled(smp))
     };
     (!staff(host, uuid)).then_some(reason)
 }
@@ -68,6 +80,7 @@ pub(super) fn disconnect_local(
     level: Option<LevelRef>,
     now: i64,
 ) {
+    let loaders_enabled = loaders::enabled(smp);
     let Ok(pr) = &mut smp.presence else { return };
     smp.region.afk_kicks.retain(|&uuid, entity_id| {
         if !game.is_local_in_level(uuid, level) {
@@ -89,7 +102,7 @@ pub(super) fn disconnect_local(
         }
         pr.disconnect_afk(uuid, now, |reason| {
             player
-                .disconnect(game.h, Text::literal(reason))
+                .disconnect(game.h, Text::literal(message(reason, loaders_enabled)))
                 .unwrap_or(false)
         });
         false

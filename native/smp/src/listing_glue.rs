@@ -251,7 +251,7 @@ impl Draft {
                 format!(
                     "{} × {} · {hours}h",
                     self.stack.count(),
-                    title_name(&g.item_id(&self.stack))
+                    title_name(&super::listing_id(g, &self.stack))
                 ),
                 "white",
             ),

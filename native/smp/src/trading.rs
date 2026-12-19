@@ -54,9 +54,13 @@ impl Frame {
                 Page::Favorites(i) => format!("Favorites · page {}", i + 1),
                 Page::Category(i, p) => format!(
                     "{} · page {}",
-                    menu::categories(&smp.shop_config, &smp.market.config)
-                        .get(*i)
-                        .map_or("Market", |c| &c.1),
+                    menu::categories(
+                        &smp.shop_config,
+                        &smp.market.config,
+                        super::loaders::enabled(smp)
+                    )
+                    .get(*i)
+                    .map_or("Market", |c| &c.1),
                     p + 1
                 ),
                 Page::Search(p) if prefs.query.is_empty() => {

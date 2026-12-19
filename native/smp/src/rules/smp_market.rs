@@ -439,8 +439,13 @@ pub fn item_id(name: &str) -> String {
     }
 }
 
+pub const LOADER: &str = "smp:chunk_loader";
+
 /// `minecraft:iron_ingot` as `iron ingot`.
 pub fn item_name(id: &str) -> String {
+    if id == LOADER {
+        return "chunk loader".into();
+    }
     id.strip_prefix("minecraft:")
         .unwrap_or(id)
         .replace('_', " ")
