@@ -107,6 +107,7 @@ pub struct State {
     /// Incremented once a second on the global tick; each player's region runs its per-second
     /// housekeeping (lost powers, staff-mode restore retry, vanish fire/air) once per epoch.
     pub second_epoch: u64,
+    pub activity: HashMap<u128, crate::activity::Track>,
     pub player_second: HashMap<u128, u64>,
 }
 
@@ -175,6 +176,7 @@ impl State {
             block_states: HashMap::new(),
             ticks: 0,
             second_epoch: 0,
+            activity: HashMap::new(),
             player_second: HashMap::new(),
         }
     }
