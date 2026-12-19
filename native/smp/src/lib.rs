@@ -254,6 +254,10 @@ impl Hooks for Mod {
         }
     }
 
+    fn serverbound_packet_body_filter(&self) -> &'static [&'static str] {
+        &["sign_update"]
+    }
+
     fn serverbound_packet_body(
         &self,
         host: &mut dyn ServerHost,
