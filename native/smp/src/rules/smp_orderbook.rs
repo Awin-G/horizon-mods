@@ -88,6 +88,13 @@ pub struct Summary {
 }
 
 impl Summary {
+    pub(crate) fn apply_to(&self, price: &mut Price, tax_percent: u32) {
+        if self.asks.count > 0 && (price.buy == 0 || self.asks.best < price.buy) {
+            price.buy = self.asks.best;
+        }
+        price.sell = price.sell.max(net_unit_price(self.bids.best, tax_percent));
+    }
+
     pub fn count(&self) -> usize {
         self.bids.count + self.asks.count
     }
@@ -123,9 +130,22 @@ impl Orders {
         items
     }
 
+    pub(crate) fn priced_summaries(&self, market: &Market, now: i64) -> BTreeMap<&str, Summary> {
+        let mut summaries = self.summaries(now);
+        for (item, summary) in &mut summaries {
+            for (bid, side) in [(true, &mut summary.bids), (false, &mut summary.asks)] {
+                if side.count > 0 {
+                    side.best = market.maker_price(&market.book, item, bid, side.best);
+                }
+            }
+        }
+        summaries
+    }
+
     /// Executable depth excludes the viewer's own orders. Limit after merging equal prices.
     pub fn tiers(
         &self,
+        market: &Market,
         item: &str,
         bids: bool,
         viewer: u128,
@@ -134,13 +154,17 @@ impl Orders {
     ) -> Vec<(i64, u64, usize)> {
         let mut tiers: Vec<(i64, u64, usize)> = Vec::new();
         for order in self.makers(!bids, item, viewer, now) {
+            let effective = market.maker_price(&market.book, item, bids, order.unit_price);
+            if effective == 0 {
+                continue;
+            }
             if let Some((price, qty, count)) = tiers.last_mut()
-                && *price == order.unit_price
+                && *price == effective
             {
                 *qty += u64::from(order.remaining_qty);
                 *count += 1;
             } else if tiers.len() < limit {
-                tiers.push((order.unit_price, u64::from(order.remaining_qty), 1));
+                tiers.push((effective, u64::from(order.remaining_qty), 1));
             } else {
                 break;
             }
@@ -419,8 +443,15 @@ impl Settlement {
             } else {
                 let bid = orders.bids.get_mut(&fill.id).expect("quoted bid");
                 bid.order.remaining_qty -= n;
-                bid.escrow_coins -= gross;
+                let reserved = bid.order.unit_price * i64::from(n);
+                bid.escrow_coins -= reserved;
                 let owner = bid.order.owner.clone();
+                if reserved > gross {
+                    self.refund(&owner, reserved - gross);
+                    self.events.push(serde_json::json!({
+                        "kind":"order_refund", "id":fill.id, "to":owner, "amount":reserved - gross
+                    }));
+                }
                 if bid.order.remaining_qty == 0 {
                     orders.bids.remove(&fill.id);
                 }
@@ -756,13 +787,15 @@ impl Market {
             let mut prices = makers
                 .into_iter()
                 .map(|o| {
+                    let price = self.maker_price(&self.book, item, !buy, o.unit_price);
                     let net = if buy {
-                        o.unit_price
+                        price
                     } else {
-                        net_unit_price(o.unit_price, self.config.orders.tax_percent)
+                        net_unit_price(price, self.config.orders.tax_percent)
                     };
                     (net, u64::from(o.remaining_qty))
                 })
+                .filter(|(net, _)| *net > 0)
                 .take_while(|(net, _)| npc == 0 || if buy { *net < npc } else { *net > npc })
                 .peekable();
             let mut best = npc;
@@ -854,16 +887,21 @@ impl Market {
             if left == 0 {
                 break;
             }
-            let maker_net = net_unit_price(o.unit_price, self.config.orders.tax_percent);
+            let price = self.maker_price(book, item, !buy, o.unit_price);
+            if price == 0 {
+                // A sub-coin NPC purchase leaves no executable whole-coin bid.
+                break;
+            }
+            let maker_net = net_unit_price(price, self.config.orders.tax_percent);
             match route {
-                Route::Limit(p) if (buy && o.unit_price > p) || (!buy && maker_net < p) => break,
+                Route::Limit(p) if (buy && price > p) || (!buy && maker_net < p) => break,
                 Route::Delivery(id) if o.id != id => continue,
                 _ => {}
             }
             if buy && npc_left > 0 {
                 // A tie goes to the resting offer. The maximum NPC prefix
                 // only grows as the sorted asks become more expensive.
-                let end = buy_prefix(npc + npc_left.min(left), o.unit_price - 1);
+                let end = buy_prefix(npc + npc_left.min(left), price - 1);
                 let take = end.saturating_sub(npc);
                 npc += take;
                 left -= take;
@@ -874,7 +912,7 @@ impl Market {
                 // Tax rounds once per fill. Compare the next NPC unit to the
                 // average net bid for the remaining fill, keeping ties on book.
                 let fill = i64::from(left.min(o.remaining_qty));
-                let payout = net_unit_price(o.unit_price * fill, self.config.orders.tax_percent);
+                let payout = net_unit_price(price * fill, self.config.orders.tax_percent);
                 if (next - q.npc_coins).saturating_mul(fill) <= payout {
                     break;
                 }
@@ -890,18 +928,18 @@ impl Market {
             if !buy && let Route::Limit(limit) = route {
                 // Tax rounds down once per fill. Restrict a fractional
                 // net price to the prefix still paying the requested floor.
-                let shortfall = o.unit_price * i64::from(self.config.orders.tax_percent.min(99))
-                    - (o.unit_price - limit) * 100;
+                let shortfall = price * i64::from(self.config.orders.tax_percent.min(99))
+                    - (price - limit) * 100;
                 if shortfall > 0 {
                     n = n.min((99 / shortfall) as u32);
                 }
             }
-            let gross = i64::from(n) * o.unit_price;
-            let tax = gross * i64::from(self.config.orders.tax_percent.min(99)) / 100;
+            let gross = i64::from(n).saturating_mul(price);
+            let tax = gross - net_unit_price(gross, self.config.orders.tax_percent);
             q.players.push(Fill {
                 id: o.id,
                 qty: n,
-                price: o.unit_price,
+                price,
                 tax,
             });
             q.total = q
@@ -1249,6 +1287,29 @@ impl Market {
             let needed = old.replacement_delta(order, &q);
             if e.balance(who) < needed {
                 return Err(format!("You need {}.", e.money(needed)));
+            }
+        }
+        // A self order, or a maker protected by today's NPC curve, may
+        // still be on the book after routing. Don't leave a net cross
+        // that becomes executable by a third party when the curve moves.
+        if remaining > 0 {
+            let filled: BTreeMap<_, _> = q.players.iter().map(|fill| (fill.id, fill.qty)).collect();
+            if e.orders.entries(e.now).any(|(bid, maker)| {
+                if bid == buy || maker.item != *item {
+                    return false;
+                }
+                let (bid_price, ask_price) = if buy {
+                    (price, maker.unit_price)
+                } else {
+                    (maker.unit_price, price)
+                };
+                net_unit_price(bid_price, config.tax_percent) > ask_price
+                    && filled.get(&maker.id) != Some(&maker.remaining_qty)
+            }) {
+                return Err(
+                    "The remainder would cross a resting order. Adjust the price or quantity."
+                        .into(),
+                );
             }
         }
         if remaining > 0
@@ -1871,20 +1932,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            e.orders.tiers(STONE, false, 4, 0, 2),
+            e.orders.tiers(&m, STONE, false, 4, 0, 2),
             [(1, 350, 7), (2, 64, 1)]
         );
-        assert_eq!(e.orders.tiers(STONE, false, 1, 0, 1), [(2, 64, 1)]);
+        assert_eq!(e.orders.tiers(&m, STONE, false, 1, 0, 1), [(2, 64, 1)]);
         assert!(
             e.orders
-                .tiers(STONE, false, 4, 72 * 3_600_000, 5)
+                .tiers(&m, STONE, false, 4, 72 * 3_600_000, 5)
                 .is_empty()
         );
         for (qty, price) in [(10, 160), (20, 180), (5, 180), (1, 155)] {
             post(&mut m, &mut e, 3, true, qty, price);
         }
         assert_eq!(
-            e.orders.tiers(ITEM, true, 4, 0, 2),
+            e.orders.tiers(&m, ITEM, true, 4, 0, 2),
             [(180, 25, 2), (160, 10, 1)]
         );
     }
@@ -2247,14 +2308,104 @@ mod tests {
     fn self_trades_skip_both_sides() {
         let (mut m, mut e, _) = setup("self");
         post(&mut m, &mut e, 1, false, 4, 180);
-        post(&mut m, &mut e, 1, true, 4, 200);
         let mut bag = Inventory::new(1);
+        assert!(submit(&mut m, &mut e, 1, &mut bag, order(true, ITEM, 4, 200)).is_err());
+        assert_eq!(e.balance(1), 100_000);
+        // Existing books may already hold both sides for this owner.
+        let mut data = serde_json::to_value(&e.orders).unwrap();
+        data["last_id"] = 2.into();
+        let mut bid = data["asks"]["1"].clone();
+        bid["id"] = 2.into();
+        bid["unit_price"] = 200.into();
+        bid["escrow_coins"] = 800.into();
+        data["bids"]["2"] = bid;
+        e.orders = Orders::load(Some(&data)).unwrap();
         m.buy(&mut e, &player(1), &mut bag, &[ITEM]);
         m.sell(&mut e, &player(1), &mut bag, &[ITEM]);
         assert_eq!(e.orders.bids[&2].escrow_coins, 800);
         assert_eq!(e.orders.asks[&1].remaining_qty, 4);
         assert_eq!(e.orders.waiting(1), 0);
         assert!(!e.flows().burned.contains_key("order_tax"));
+    }
+
+    #[test]
+    fn persisted_gold_offer_cannot_be_cleared_in_stacks_and_flipped_to_the_npc() {
+        use crate::smp_market_prices::{MINUTE_MS, Span};
+        let (mut m, mut e, _) = setup("gold-protection");
+        let gold = "minecraft:gold_ingot";
+        m.config
+            .items
+            .insert(gold.into(), Price { buy: 13, sell: 13 });
+        m.config.dynamic.depth.insert(gold.into(), 140.0);
+        e.now = 59 * MINUTE_MS;
+        e.orders = Orders::load(Some(&serde_json::json!({
+            "last_id": 1, "asks": {"1": {
+                "id": 1, "owner": uuid_string(1), "item": gold, "unit_price": 10,
+                "remaining_qty": 128, "total_qty": 572, "expires_ms": 100 * MINUTE_MS
+            }}
+        })))
+        .unwrap();
+        assert_eq!(m.value(gold, 128, false), (1325, 128));
+        let before = e.orders.clone();
+        m.tick_with_orders(e.now, Some(&e));
+        m.tick_with_orders(e.now + MINUTE_MS, Some(&e));
+        let expected = Price { buy: 11, sell: 10 };
+        for span in [Span::Minute, Span::Hour] {
+            assert_eq!(
+                m.book.chart_history(gold, span).next().unwrap().1,
+                Some(expected)
+            );
+        }
+        assert_eq!(m.unit_prices(Some(&e), 2, gold, 0), expected);
+        assert_eq!(e.orders, before);
+        let mut bag = Counts::default();
+        for left in [64, 0] {
+            m.buy(&mut e, &player(2), &mut bag, &[gold, "64"]);
+            assert_eq!(bag.count(gold), 128 - left);
+            assert_eq!(e.orders.asks.get(&1).map_or(0, |o| o.remaining_qty), left);
+        }
+        assert_eq!(e.balance(2), 100_000 - 1408);
+        assert_eq!(e.balance(1), 100_000 + 1366);
+        m.sell_guarded(
+            &mut e,
+            &player(2),
+            &mut bag,
+            &[gold, "128"],
+            60 * MINUTE_MS,
+            i64::MAX,
+        );
+        assert_eq!(bag.count(gold), 0);
+        assert_eq!(e.balance(2), 100_000 - 83);
+    }
+
+    #[test]
+    fn drifting_bid_refunds_only_the_filled_escrow_and_cannot_fund_a_cheaper_repurchase() {
+        let (mut m, mut e, _) = setup("bid-protection");
+        post(&mut m, &mut e, 1, true, 6, 220);
+        m.config.dynamic.buy_min_factor = 0.6;
+        m.book.items.entry(ITEM.into()).or_default().factor = 0.75;
+        let mut bag = Inventory::new(6);
+        assert_eq!(
+            m.unit_prices(Some(&e), 2, ITEM, 0),
+            Price {
+                buy: 181,
+                sell: 175
+            }
+        );
+        assert_eq!(m.unit_prices(Some(&e), 1, ITEM, 0).sell, 119);
+        m.sell(&mut e, &player(2), &mut bag, &[ITEM, "2"]);
+        assert_eq!(e.balance(1), 100_000 - 4 * 220 - 360);
+        assert_eq!(e.balance(2), 100_350);
+        assert_eq!(e.orders.bids[&1].escrow_coins, 880);
+        e.orders = Orders::load(Some(&serde_json::to_value(&e.orders).unwrap())).unwrap();
+        m.sell(&mut e, &player(2), &mut bag, &[ITEM]);
+        assert_eq!(e.orders.waiting(1), 6);
+        assert_eq!(e.balance(1), 100_000 - 1080);
+        assert_eq!(e.flows().burned["order_tax"], 31);
+        assert_eq!(m.book.factor(ITEM), 0.75);
+        m.buy(&mut e, &player(2), &mut bag, &[ITEM, "6"]);
+        assert_eq!(bag.count, 6);
+        assert!(e.balance(2) < 100_000);
     }
 
     #[test]

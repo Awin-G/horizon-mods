@@ -795,21 +795,20 @@ impl Market {
             .collect()
     }
 
-    /// Whole-coin NPC payout for selling exactly `n` units of a recipe-linked item
-    /// on `book`, capped by the item's own NPC buy cost when `base.buy > 0`.
-    fn derived_sell_coins(
+    /// Unrounded ingredient proceeds before the item purchase cap.
+    fn ingredient_value(
         &self,
         book: &Book,
         id: &str,
         link: &super::smp_recipes::RecipeLink,
         n: u32,
-    ) -> i64 {
+    ) -> f64 {
         if n == 0 || self.base(id).sell <= 0 || link.slots.is_empty() {
-            return 0;
+            return 0.0;
         }
         let resolved = self.resolve_link_ingredients(book, link, n);
         if resolved.is_empty() {
-            return 0;
+            return 0.0;
         }
         let raw: f64 = resolved
             .iter()
@@ -836,7 +835,22 @@ impl Market {
         } else {
             f64::from(self.config.recipe_salvage_percent.clamp(1, 100)) / 100.0
         };
-        let scaled = raw * mult;
+        raw * mult
+    }
+
+    /// Whole-coin NPC payout for selling exactly `n` units of a recipe-linked item
+    /// on `book`, capped by the item's own NPC buy cost when `base.buy > 0`.
+    fn derived_sell_coins(
+        &self,
+        book: &Book,
+        id: &str,
+        link: &super::smp_recipes::RecipeLink,
+        n: u32,
+    ) -> i64 {
+        let scaled = self.ingredient_value(book, id, link, n);
+        if scaled <= 0.0 {
+            return 0;
+        }
         let mut pay = if link.reversible {
             to_get(scaled)
         } else {
@@ -889,6 +903,31 @@ impl Market {
             }
         }
         (target, lo as u32)
+    }
+
+    /// Resting limits get price improvement against the opposite NPC leg.
+    /// The first unrounded unit bounds the average for every stack size
+    /// (rising purchases, falling sales). Rounding inward would let buyers
+    /// pool small fills and resell even after clearing the final offer.
+    pub(crate) fn maker_price(&self, book: &Book, id: &str, bid: bool, limit: i64) -> i64 {
+        let base = self.base(id);
+        if (bid && base.buy <= 0) || (!bid && !self.can_npc_sell(id)) {
+            return limit;
+        }
+        let mid = base_mid(base.buy, base.sell);
+        let value = if !bid && let Some(link) = self.recipe_link(id) {
+            self.ingredient_value(book, id, link, 1)
+        } else if self.config.dynamic.enabled {
+            book.fill_curve_f64(&self.config.dynamic, id, mid, self.unit_move(id), 1.0, bid)
+                .0
+        } else {
+            mid.trunc()
+        };
+        if bid {
+            limit.min(value.floor() as i64)
+        } else {
+            limit.max(value.ceil() as i64)
+        }
     }
 
     pub(crate) fn value_on(&self, book: &Book, id: &str, n: u32, buy: bool) -> (i64, u32) {
@@ -1014,15 +1053,9 @@ impl Market {
         if self.config.orders.enabled
             && let Some(e) = economy
         {
-            for (id, summary) in e.orders.summaries(now) {
+            for (id, summary) in e.orders.priced_summaries(self, now) {
                 if let Some(p) = prices.get_mut(id) {
-                    if summary.asks.count > 0 && (p.buy == 0 || summary.asks.best < p.buy) {
-                        p.buy = summary.asks.best;
-                    }
-                    p.sell = p.sell.max(super::smp_orderbook::net_unit_price(
-                        summary.bids.best,
-                        self.config.orders.tax_percent,
-                    ));
+                    summary.apply_to(p, self.config.orders.tax_percent);
                 }
             }
         }

@@ -287,33 +287,29 @@ pub(in crate::glue) fn offer(
         &format!("Buy · {}", e.money(price)),
         if available { "green" } else { "gray" },
     );
+    let mut lore = vec![
+        ("3×3 chunks · Reusable".into(), "white"),
+        (
+            format!(
+                "{}/hour · {}h max",
+                e.money(cfg.coins_per_hour.into()),
+                cfg.capacity_hours
+            ),
+            "gold",
+        ),
+        ("Mob spawning needs a player.".into(), "gray"),
+        (format!("Balance: {}", e.money(funds)), "gray"),
+    ];
+    if slots.limit == 0 {
+        lore.push((slots.progress(), "aqua"));
+    } else if available {
+        lore.push(("Click to buy".into(), "green"));
+    } else if editable {
+        lore.push(("Insufficient balance".into(), "red"));
+    }
     menu.set(
         13,
-        game.with_lore(
-            button,
-            &[
-                ("3×3 chunks · Reusable".into(), "white"),
-                (
-                    format!(
-                        "{}/hour · {}h max",
-                        e.money(cfg.coins_per_hour.into()),
-                        cfg.capacity_hours
-                    ),
-                    "gold",
-                ),
-                ("Mob spawning needs a player.".into(), "gray"),
-                (format!("Balance: {}", e.money(funds)), "gray"),
-                if !editable {
-                    (MODE_HINT.into(), "gray")
-                } else if slots.limit == 0 {
-                    (slots.progress(), "aqua")
-                } else if available {
-                    ("Click to buy".into(), "green")
-                } else {
-                    ("Insufficient balance".into(), "red")
-                },
-            ],
-        ),
+        game.with_lore(button, &lore),
         available.then_some(Action::Purchase(price)),
     );
     if let Some(frame) = from {

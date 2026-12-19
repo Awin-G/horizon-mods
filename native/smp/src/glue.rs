@@ -47,7 +47,7 @@ use std::{
 
 /// The mod's id, name and version.
 pub const NAME: &str = "SMP";
-pub const VERSION: &str = "0.42.0";
+pub const VERSION: &str = "0.42.1";
 
 /// `config.json` in `world/horizon-smp/`, written with its defaults the
 /// first time, and again with the keys a newer version adds (values kept).
@@ -2802,7 +2802,15 @@ fn market_console(smp: &Smp, economy: &Economy, item: Option<&str>, now: i64) ->
     };
     let id = smp_market::item_id(raw);
     let base = smp.market.base(&id);
-    let p = smp.market.price(&id);
+    let mut p = smp.market.price(&id);
+    if smp.market.config.orders.enabled
+        && let Some(summary) = economy
+            .orders
+            .priced_summaries(&smp.market, now)
+            .get(id.as_str())
+    {
+        summary.apply_to(&mut p, smp.market.config.orders.tax_percent);
+    }
     let name = smp_market::item_name(&id);
     if base.buy <= 0 && base.sell <= 0 {
         return vec![smp_style::info(format!("The market doesn't trade {name}."))];
@@ -4611,7 +4619,7 @@ fn shop_items(g: &Game<'_>, smp: &Smp, uuid: u128) -> Vec<Option<ItemStack>> {
                     // whose quote rounds to 0 must still take the live
                     // quote (both sides 0), not its stale base price.
                     let base = smp.market.base(&id);
-                    let live = smp.market.price(&id);
+                    let live = live_prices(smp, uuid, &id);
                     let shown = if base.buy > 0 || base.sell > 0 {
                         live
                     } else {
@@ -4781,7 +4789,7 @@ fn active_items(smp: &Smp, now: i64) -> smp_market_menu::ActiveItems<'_> {
         .as_ref()
         .ok()
         .filter(|_| smp.market.config.orders.enabled)
-        .map(|e| e.orders.summaries(now))
+        .map(|e| e.orders.priced_summaries(&smp.market, now))
         .unwrap_or_default()
 }
 
@@ -5063,7 +5071,7 @@ fn market_items(
                         &[(reason.into(), "gray")],
                     )
                 } else {
-                    let best = e.orders.tiers(id, buy, who, now, 1);
+                    let best = e.orders.tiers(&smp.market, id, buy, who, now, 1);
                     let button = g.button(icon, name, color);
                     if let Some((price, _, _)) = best.first() {
                         let label = if buy { "Top bid" } else { "Lowest offer" };
@@ -5362,7 +5370,8 @@ fn market_clicked(game: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, righ
                 trading::feedback(game, who, "Auctions for this item are unavailable.");
             }
         }
-        _ if !matches!(player.game_mode, 0 | 2)
+        _ if !(matches!(player.game_mode, 0 | 2)
+            || player.game_mode == 1 && matches!(click, Click::Book(_)))
             || !game.is_local_player(who)
             || smp.in_trade(who) =>
         {

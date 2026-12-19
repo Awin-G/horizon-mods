@@ -207,7 +207,7 @@ fn book_lines(smp: &Smp, who: u128, id: &str) -> Vec<Vec<Span>> {
             };
             ("Sell Offers", quote)
         };
-        let tiers = e.orders.tiers(id, bids, who, e.now, usize::MAX);
+        let tiers = e.orders.tiers(m, id, bids, who, e.now, usize::MAX);
         let color = if bids { "green" } else { "red" };
         lines.push(vec![Span::new(heading, "white")]);
         if tiers.is_empty() {
@@ -902,13 +902,16 @@ impl Screen {
         }
     }
 
-    fn public_book(&mut self, g: &Game<'_>, e: &Economy, item: &str) {
+    fn public_book(&mut self, g: &Game<'_>, market: &Market, e: &Economy, item: &str) {
         self.clear_grid();
         let mut buys = BTreeMap::<i64, u64>::new();
         let mut sells = BTreeMap::<i64, u64>::new();
         for (buy, order) in e.orders.entries(e.now).filter(|(_, o)| o.item == item) {
             let levels = if buy { &mut buys } else { &mut sells };
-            *levels.entry(order.unit_price).or_default() += u64::from(order.remaining_qty);
+            let price = market.maker_price(&market.book, item, buy, order.unit_price);
+            if price > 0 {
+                *levels.entry(price).or_default() += u64::from(order.remaining_qty);
+            }
         }
         if buys.is_empty() && sells.is_empty() {
             self.slots[menu::GRID_CENTER] =
@@ -1164,19 +1167,24 @@ impl Screen {
                 // only the other players they can actually trade with.
                 let owner = uuid_string(who);
                 let orders = || e.orders.entries(e.now).filter(|(_, o)| o.item == *item);
-                let other = || orders().filter(|(_, o)| o.owner != owner);
-                let bid = other()
-                    .filter(|(bid, _)| *bid)
-                    .map(|(_, o)| o.unit_price)
-                    .max();
-                let ask = other()
-                    .filter(|(bid, _)| !bid)
-                    .map(|(_, o)| o.unit_price)
-                    .min();
+                let effective = |(bid, o): (bool, &SellOffer)| {
+                    smp.market
+                        .maker_price(&smp.market.book, item, bid, o.unit_price)
+                };
+                let owner = owner.as_str();
+                let other = |side| {
+                    orders()
+                        .filter(move |(bid, o)| *bid == side && o.owner != owner)
+                        .map(effective)
+                        .filter(|&price| price > 0)
+                };
+                let bid = other(true).max();
+                let ask = other(false).min();
                 let competing = if buy { bid } else { ask };
                 let own = orders()
                     .filter(|(bid, o)| *bid == buy && o.owner == owner)
-                    .map(|(_, o)| o.unit_price);
+                    .map(effective)
+                    .filter(|&price| price > 0);
                 let own = if buy { own.max() } else { own.min() };
                 let prices = own.into_iter().chain(competing);
                 let top = if buy { prices.max() } else { prices.min() }.unwrap_or_default();
@@ -1560,7 +1568,7 @@ pub(super) fn open(
     let mut back = smp.navigation.parent(who).map(|p| p.label(smp));
     match &mut location {
         Location::List(list) => screen.list(g, e, who, list, auctions),
-        Location::Book(item) => screen.public_book(g, e, item),
+        Location::Book(item) => screen.public_book(g, &smp.market, e, item),
         Location::Mail(index) => {
             let orders = e.orders.mail_of(who);
             let parcels = auctions.map_or(&[][..], |a| a.mail_of(who));
@@ -1944,7 +1952,9 @@ pub(super) fn clicked(g: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, rig
     {
         return;
     }
-    if action == Action::Close {
+    if action == Action::Close
+        || action == Action::Back && matches!(view.location, Location::Book(_))
+    {
         if matches!(smp.navigation.parent(who), Some(Frame::Listing(_))) {
             return listing::cancel(g, smp, who);
         }

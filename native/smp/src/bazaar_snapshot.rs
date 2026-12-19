@@ -1478,6 +1478,16 @@ fn check_public_book(host: &mut MenuHost) {
     host.click(45);
     assert!(host.current() == &item);
 
+    host.creative = true;
+    host.command("market diamond");
+    let creative_item = host.current().clone();
+    host.click(40);
+    assert_eq!(host.name(0), "Buying · 185c each");
+    assert_eq!(host.name(2), "Selling · 195c each");
+    host.click(45);
+    assert!(host.current() == &creative_item);
+    host.creative = false;
+
     change_orders(|book| {
         book["asks"] = json!({});
         book["bids"] = json!({});
@@ -1492,7 +1502,8 @@ fn check_public_book(host: &mut MenuHost) {
     change_orders(|book| {
         for id in 1..=41 {
             let buy = id <= 20 || id == 41;
-            let price = if id == 41 { 20 } else { id };
+            // Keep the pagination fixture's distinct asks above NPC buyback.
+            let price = if buy { id.min(20) } else { id + 150 };
             let mut row = json!({
                 "owner": uuid_string(if id == 41 { DUCKY } else { MOTCH }),
                 "owner_name": "Private",
@@ -1513,8 +1524,8 @@ fn check_public_book(host: &mut MenuHost) {
     assert_eq!(host.lore(0), ["4 × Diamond"]);
     assert_eq!(host.name(21), "Buying · 1–3c each");
     assert_eq!(host.lore(21), ["6 × Diamond"]);
-    assert_eq!(host.name(22), "Selling · 21c each");
-    assert_eq!(host.name(42), "Selling · 37–40c each");
+    assert_eq!(host.name(22), "Selling · 171c each");
+    assert_eq!(host.name(42), "Selling · 187–190c each");
     assert_eq!(host.lore(42), ["8 × Diamond"]);
     for slot in [48, 49] {
         assert!(host.name(slot).trim().is_empty());
@@ -1528,8 +1539,8 @@ fn check_public_book(host: &mut MenuHost) {
     host.click(45);
     host.click(40);
     assert_eq!(host.product_count(), 20);
-    assert_eq!(host.name(0), "Selling · 21c each");
-    assert_eq!(host.name(23), "Selling · 40c each");
+    assert_eq!(host.name(0), "Selling · 171c each");
+    assert_eq!(host.name(23), "Selling · 190c each");
     host.reset();
 }
 
@@ -1957,7 +1968,7 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     host.click(18);
     assert!(host.chest.as_ref() == Some(&favorites));
     host.click(0);
-    assert!(host.lore(13).iter().any(|line| line.contains("Survival")));
+    assert!(!host.lore(13).iter().any(|line| line.contains("Survival")));
     host.click(13);
     assert_eq!(balance(), locked_balance);
     host.click(18);
@@ -2603,8 +2614,8 @@ fn dump_bazaar_menus_snapshot() {
         "Smoker · Price Chart gestures",
         host.maps.is_empty()
             && host.name(31) == "Price Chart"
-            && host.lore(13).contains(&"Sell 44c".into()),
-        "Shift, drag, middle, double and disabled Sell All issue no maps · 45c gross, 44c net",
+            && host.lore(13).contains(&"Sell 42c".into()),
+        "Shift, drag, middle, double and disabled Sell All issue no maps · 45c limit, 43c gross, 42c net",
     ));
     host.click(31);
     assert_eq!(host.maps.len(), 1);
@@ -2612,7 +2623,7 @@ fn dump_bazaar_menus_snapshot() {
     assert_eq!(host.maps.len(), 2);
     screens.push(host.screen("26_smoker_7d", "Smoker · after getting both maps at #31"));
     let header = |pic: &[u8]| pic[1280..1920].to_vec();
-    let expected = smp_market_chart::render("", "", &[], smp_market::Price { buy: 44, sell: 44 });
+    let expected = smp_market_chart::render("", "", &[], smp_market::Price { buy: 44, sell: 42 });
     for pic in &host.maps {
         assert_eq!(header(pic), header(&expected));
     }
@@ -2623,14 +2634,14 @@ fn dump_bazaar_menus_snapshot() {
                 "Smoker",
                 "24H",
                 &[],
-                smp_market::Price { buy: 44, sell: 44 },
+                smp_market::Price { buy: 44, sell: 42 },
             )
             && host.maps[1]
                 == smp_market_chart::render(
                     "Smoker",
                     "7D",
                     &[],
-                    smp_market::Price { buy: 44, sell: 44 },
+                    smp_market::Price { buy: 44, sell: 42 },
                 ),
         "Left-click #31 gave one 24H map · right-click gave one 7D map · B:44 S:44",
     ));
