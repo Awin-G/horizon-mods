@@ -28,6 +28,7 @@ mod modes;
 mod nbt_codec;
 mod perm;
 mod player_activity;
+use player_activity::Event as ActivityEvent;
 mod reports;
 mod staffmode;
 mod state;
@@ -695,8 +696,8 @@ impl Hooks for Mod {
     /// A frozen player's commands, and social spy. Early, so no mod acts on a command a freeze
     /// refuses; social spy therefore shows what was typed, even if a later mod refuses it.
     #[listener(priority = 1000)]
-    fn player_input(&self, _: &mut dyn ServerHost, event: &mut mod_api::PlayerInputEvent<'_>) {
-        player_activity::input(event.player, event.flags);
+    fn player_input(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerInputEvent<'_>) {
+        player_activity::record(host, event.player, ActivityEvent::Input(event.flags));
     }
 
     fn player_command(
@@ -705,7 +706,7 @@ impl Hooks for Mod {
         event: &mut mod_api::PlayerCommandEvent<'_>,
     ) -> Flow {
         let (uuid, name, line) = (event.player, event.name, event.command);
-        player_activity::social(uuid);
+        player_activity::record(host, uuid, ActivityEvent::Social);
         let whisper = actions::private_message(line);
         let (anyone_vanished, log_whispers) = state::with(|s| {
             (
@@ -845,7 +846,7 @@ impl Hooks for Mod {
         event: &mut mod_api::ServerChatEvent<'_>,
     ) -> Flow {
         let uuid = event.player;
-        player_activity::social(uuid);
+        player_activity::record(host, uuid, ActivityEvent::Social);
         let on = state::with(|s| s.toggles.staffchat.contains(&store::uuid_string(uuid)));
         if on != Some(true) {
             return Flow::Continue;
@@ -949,7 +950,7 @@ impl Hooks for Mod {
         _event: &mut mod_api::BreakBlockEvent<'_>,
     ) -> Flow {
         if let Some(uuid) = acting(host) {
-            player_activity::action(uuid, player_activity::BREAK);
+            player_activity::record(host, uuid, ActivityEvent::Action(player_activity::BREAK));
         }
         acting_held(host)
     }
@@ -971,7 +972,7 @@ impl Hooks for Mod {
             return Flow::Continue;
         };
         let uuid = event.click.player;
-        player_activity::action(uuid, player_activity::USE);
+        player_activity::record(host, uuid, ActivityEvent::Action(player_activity::USE));
         let Some((frozen, in_mode, vanished)) =
             state::with(|s| (s.frozen(uuid), s.in_mode.contains(&uuid), s.vanished(uuid)))
         else {
@@ -1017,7 +1018,7 @@ impl Hooks for Mod {
             return Flow::Continue;
         };
         let uuid = event.click.player;
-        player_activity::action(uuid, player_activity::USE);
+        player_activity::record(host, uuid, ActivityEvent::Action(player_activity::USE));
         if !held(uuid) {
             return Flow::Continue;
         }
@@ -1039,7 +1040,7 @@ impl Hooks for Mod {
             return None;
         };
         let uuid = acting(host)?;
-        player_activity::action(uuid, player_activity::USE);
+        player_activity::record(host, uuid, ActivityEvent::Action(player_activity::USE));
         if !held(uuid) {
             return None;
         }
@@ -1077,7 +1078,7 @@ impl Hooks for Mod {
         _event: &mut mod_api::AttackEntityEvent<'_>,
     ) -> Flow {
         if let Some(uuid) = acting(host) {
-            player_activity::action(uuid, player_activity::ATTACK);
+            player_activity::record(host, uuid, ActivityEvent::Action(player_activity::ATTACK));
         }
         acting_held(host)
     }
@@ -1117,10 +1118,14 @@ impl Hooks for Mod {
     /// Nothing moves in their inventory or a container's. A mod's menu (`/invsee`) isn't asked.
     fn container_click(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut mod_api::ContainerClickEvent<'_>,
     ) -> Flow {
-        player_activity::action(event.player, player_activity::INVENTORY);
+        player_activity::record(
+            host,
+            event.player,
+            ActivityEvent::Action(player_activity::INVENTORY),
+        );
         cancel(held(event.player))
     }
 

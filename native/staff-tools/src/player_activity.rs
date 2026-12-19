@@ -112,27 +112,47 @@ impl Track {
     }
 }
 
-pub fn input(uuid: u128, flags: i32) {
-    state::with(|s| {
-        if let Some(t) = s.activity.get_mut(&uuid) {
-            t.input(s.ticks, (flags & 127) as u8);
-        }
+fn eligible(host: &mut dyn ServerHost, p: PlayerRef) -> bool {
+    p.game_mode(host) == Some(GameMode::Survival) && !perm::has(host, p.uuid(), perm::VANISH)
+}
+
+fn excluded(s: &state::State, uuid: u128) -> bool {
+    s.vanished(uuid) || s.in_mode.contains(&uuid) || s.frozen(uuid)
+}
+
+pub enum Event {
+    Input(i32),
+    Action(u8),
+    Social,
+}
+
+pub fn record(host: &mut dyn ServerHost, uuid: u128, event: Event) {
+    record_if(uuid, event, || {
+        host.player(uuid).is_some_and(|p| eligible(host, p))
     });
 }
 
-pub fn action(uuid: u128, kind: u8) {
+fn record_if(uuid: u128, event: Event, eligible_now: impl FnOnce() -> bool) {
+    // Skip host queries for untracked players and keep them outside the state lock.
+    if state::with(|s| s.config.log_activity && s.activity.contains_key(&uuid)) != Some(true) {
+        return;
+    }
+    let allowed = eligible_now();
     state::with(|s| {
-        if let Some(t) = s.activity.get_mut(&uuid) {
-            t.minute.actions += 1;
-            t.minute.event(s.ticks, kind);
+        if !allowed || excluded(s, uuid) {
+            s.activity.remove(&uuid);
+            return;
         }
-    });
-}
-
-pub fn social(uuid: u128) {
-    state::with(|s| {
-        if let Some(t) = s.activity.get_mut(&uuid) {
-            t.minute.social += 1;
+        let Some(t) = s.activity.get_mut(&uuid) else {
+            return;
+        };
+        match event {
+            Event::Input(flags) => t.input(s.ticks, (flags & 127) as u8),
+            Event::Action(kind) => {
+                t.minute.actions += 1;
+                t.minute.event(s.ticks, kind);
+            }
+            Event::Social => t.minute.social += 1,
         }
     });
 }
@@ -147,12 +167,9 @@ pub fn sample(host: &mut dyn ServerHost, p: PlayerRef, epoch: u64) {
         .position(host)
         .zip(p.entity().rotation(host))
         .zip(p.dimension(host));
-    let eligible =
-        p.game_mode(host) == Some(GameMode::Survival) && !perm::has(host, uuid, perm::VANISH);
+    let allowed = eligible(host, p);
     state::with(|s| {
-        let Some(((at, look), dim)) = pose.filter(|_| {
-            eligible && !s.vanished(uuid) && !s.in_mode.contains(&uuid) && !s.frozen(uuid)
-        }) else {
+        let Some(((at, look), dim)) = pose.filter(|_| allowed && !excluded(s, uuid)) else {
             s.activity.remove(&uuid);
             return;
         };
@@ -247,6 +264,51 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn exclusions_between_samples_discard_the_track_before_flush() {
+        let _serial = state::test_serial();
+        let dir = store::scratch("activity-exclusions");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        state::with(|s| {
+            s.config.log_activity = true;
+            for uuid in 1..=5 {
+                let mut t = track();
+                t.pose(1, [1., 0., 0.], [0., 0.]);
+                s.activity.insert(uuid, t);
+            }
+            s.freeze
+                .as_mut()
+                .unwrap()
+                .freeze(1, Default::default())
+                .unwrap();
+            s.in_mode.insert(2);
+            s.vanish.as_mut().unwrap().set(5, "Alex", true).unwrap();
+        });
+        record_if(1, Event::Action(BREAK), || true);
+        record_if(2, Event::Input(16), || true);
+        record_if(3, Event::Social, || false);
+        record_if(4, Event::Action(USE), || true);
+        record_if(5, Event::Action(INVENTORY), || true);
+        flush();
+        state::set(None);
+        let file = std::fs::read_dir(dir.join("activity"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        let rows = data[2].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["uuid"], store::uuid_string(4));
+        assert_eq!(rows[0]["actions"], 1);
     }
 
     fn track() -> Track {
