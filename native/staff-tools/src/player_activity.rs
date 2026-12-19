@@ -270,6 +270,11 @@ mod tests {
     fn exclusions_between_samples_discard_the_track_before_flush() {
         let _serial = state::test_serial();
         let dir = store::scratch("activity-exclusions");
+        store::write_json(
+            &dir.join("vanish.json"),
+            &serde_json::json!({"vanished": {(store::uuid_string(5)): "Alex"}}),
+        )
+        .unwrap();
         state::set(Some(state::State::open(
             &dir,
             None,
@@ -289,7 +294,6 @@ mod tests {
                 .freeze(1, Default::default())
                 .unwrap();
             s.in_mode.insert(2);
-            s.vanish.as_mut().unwrap().set(5, "Alex", true).unwrap();
         });
         record_if(1, Event::Action(BREAK), || true);
         record_if(2, Event::Input(16), || true);
