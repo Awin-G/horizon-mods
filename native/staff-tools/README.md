@@ -10,7 +10,6 @@ with operator levels, and with a permission handler such as `permissions` when o
 | Command | Node | Without a handler | What it does |
 |---|---|---|---|
 | `/vanish`, `/vanish list` | `staff-tools.vanish` | op 3 | Keep your hotbar and fly while hidden from everyone without `staff-tools.vanish.see` (op 3) across rejoins and restarts |
-| `/vanish interact`, `/vanish observe` | `staff-tools.vanish` | op 3 | switch between the original game mode and spectator flight while hidden |
 | `/invsee <player>` | `staff-tools.invsee` | op 3 | their inventory in a chest menu, online or off; click to take or put a stack |
 | `/endersee <player>` | `staff-tools.endersee` | op 3 | the same for their ender chest |
 | `/invrestore <player> list`, `/invrestore <player> [index] [force]` | `staff-tools.invrestore` | op 3 | list or restore a player's pre-death inventory, armor, offhand, and XP (last 10 deaths saved automatically) |
@@ -50,8 +49,7 @@ frozen can still be let go. `/freeze list` shows who is frozen.
 
 `/vanish` keeps your game mode, inventory and tools and lets you fly. Sneak works normally.
 Manual game mode changes with `/gamemode` or F3+F4 persist through rejoining and leaving vanish.
-For a temporary switch, use `/vanish observe` to fly through blocks and `/vanish interact` to return.
-Rejoining ends a temporary Observer session when safe.
+While vanished, spectator mode lets you observe unseen (Observer). Other game modes keep your tools available (Interact).
 
 Run `/vanish` again to appear and restore your flight settings. If you're inside a
 block or high above the ground, it looks for a safe spot nearby. If none is available, fly closer to open ground

@@ -1,9 +1,9 @@
-//! Normal vanish keeps the hotbar. Observer is an explicit, temporary spectator switch.
+//! Normal vanish keeps the hotbar. Vanished spectators are observers.
 //! Visibility is independent of the mode and stays in place during both transitions.
 use mod_api::{GameMode, LevelRef, PlayerRef, ServerHost};
 use serde::{Deserialize, Serialize};
 
-use crate::state::{self, Actor};
+use crate::state;
 use crate::{actions, modes};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -81,27 +81,6 @@ fn ensure_original(host: &dyn ServerHost, uuid: u128) -> Option<Original> {
     actions::save_vanish(uuid, &name, Some(original)).then_some(original)
 }
 
-fn observe(host: &mut dyn ServerHost, uuid: u128) -> bool {
-    let Some(player) = host.player(uuid) else {
-        return false;
-    };
-    if ensure_original(host, uuid).is_none() {
-        return false;
-    }
-    if player.game_mode(host) != Some(GameMode::Spectator) {
-        actions::hold(host, uuid);
-        player.set_game_mode(host, GameMode::Spectator);
-    }
-    if player.game_mode(host) != Some(GameMode::Spectator) {
-        return false;
-    }
-    state::with(|s| {
-        s.observers.insert(uuid);
-        s.returning_on_join.remove(&uuid);
-    });
-    true
-}
-
 /// A successful /gamemode or F3+F4 selection replaces the return mode. Capture the
 /// new mode's abilities before granting temporary flight for vanish or the staff kit.
 pub fn manual_change(host: &mut dyn ServerHost, uuid: u128) {
@@ -153,7 +132,7 @@ pub fn maintain(host: &mut dyn ServerHost, player: PlayerRef) {
     };
     if mode == GameMode::Spectator {
         state::with(|s| s.observers.insert(uuid));
-        // Only an interrupted /vanish observe can need a safe return. A manual
+        // Only an interrupted Observer session can need a safe return. A manual
         // change cancels this retry even if the destination is still loading.
         if returning && original.mode != GameMode::Spectator.id() {
             let (Some(level), Some(at)) = (player.level(host), player.entity().position(host))
@@ -292,7 +271,7 @@ fn return_to_normal(
 pub fn restore(host: &mut dyn ServerHost, uuid: u128) -> Result<(), &'static str> {
     let player = host.player(uuid).ok_or("observer-failed")?;
     let Some(original) = saved(uuid) else {
-        // A legacy entry whose first observe has yet to run has no mode to restore.
+        // A legacy entry may have no saved mode yet.
         return Ok(());
     };
     restore_mode(host, player, original)?;
@@ -328,38 +307,6 @@ fn restore_mode(
         return Err("observer-failed");
     }
     Ok(())
-}
-
-pub fn switch(host: &mut dyn ServerHost, actor: &Actor, interact: bool) {
-    let Some(uuid) = actor.uuid else {
-        return actor.answer(host, "needs-player", &[]);
-    };
-    if state::with(|s| s.vanished(uuid)) != Some(true) {
-        return actor.answer(host, "observer-required", &[]);
-    }
-    if interact {
-        let Some(original) = saved(uuid) else {
-            return actor.answer(host, "observer-failed", &[]);
-        };
-        if let Err(key) = return_to_normal(host, uuid, original) {
-            return actor.answer(host, key, &[]);
-        }
-    } else if !observe(host, uuid) {
-        return actor.answer(host, "observer-failed", &[]);
-    }
-    if let Some(player) = host.player(uuid) {
-        show_hint(host, player);
-    }
-    let _ = state::record(
-        actor,
-        if interact {
-            "vanish-interact"
-        } else {
-            "vanish-observe"
-        },
-        None,
-        "",
-    );
 }
 
 #[cfg(test)]

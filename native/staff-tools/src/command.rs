@@ -12,8 +12,6 @@ use crate::{actions, invrestore, invsee_glue, lag, menu, modes, perm};
 
 const USAGES: &[(&str, &str)] = &[
     ("vanish", perm::VANISH),
-    ("vanish observe", perm::VANISH),
-    ("vanish interact", perm::VANISH),
     ("vanish list", perm::VANISH),
     ("invsee", perm::INVSEE),
     ("invsee <player:player_name>", perm::INVSEE),
@@ -146,8 +144,6 @@ pub fn run(
             send_help(host, actor, source);
         }
         ["vanish"] => actions::vanish_command(host, actor, false),
-        ["vanish", "observe"] => crate::observer::switch(host, actor, false),
-        ["vanish", "interact"] => crate::observer::switch(host, actor, true),
         ["vanish", "list"] => actions::vanish_command(host, actor, true),
         [root @ ("invsee" | "endersee")] => {
             if word(invocation, "player").is_none() {
@@ -601,21 +597,7 @@ fn help_lines(mut allowed: impl FnMut(&str) -> bool) -> Vec<Text> {
             "/vanish",
             "/vanish",
             true,
-            "observe unseen or return to play",
-        ),
-        (
-            perm::VANISH,
-            "/vanish interact",
-            "/vanish interact",
-            true,
-            "use the world while hidden",
-        ),
-        (
-            perm::VANISH,
-            "/vanish observe",
-            "/vanish observe",
-            true,
-            "return to spectator flight",
+            "vanish or become visible again",
         ),
         (
             perm::VANISH,

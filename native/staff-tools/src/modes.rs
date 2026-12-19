@@ -970,7 +970,7 @@ mod tests {
         actions::vanish_command(&mut host, &actor, false);
         change(&mut host, Spectator, "command");
         change(&mut host, Adventure, "switcher");
-        crate::observer::switch(&mut host, &actor, false);
+        assert!(host.player_ref().set_game_mode(&mut host, Spectator));
         assert_eq!(host.mode, Spectator);
         change(&mut host, Creative, "switcher");
         actions::vanish_command(&mut host, &actor, false);
@@ -1002,7 +1002,7 @@ mod tests {
         actions::vanish_command(&mut host, &actor, false);
         assert_eq!(host.mode, Adventure);
         assert!(host.hidden && host.abilities.may_fly);
-        crate::observer::switch(&mut host, &actor, false);
+        assert!(host.player_ref().set_game_mode(&mut host, Spectator));
         assert!(host.hidden && host.abilities.flying);
         assert_eq!(host.mode, Spectator);
         load();
@@ -1016,12 +1016,13 @@ mod tests {
         assert_eq!(host.mode, Spectator);
         host.blocked = false;
         host.position[1] = 62.0;
-        crate::observer::switch(&mut host, &actor, true);
+        state::with(|s| s.returning_on_join.insert(42));
+        crate::observer::maintain(&mut host, player);
         assert!(host.hidden);
         assert_eq!(host.position, [0.5, 64.0, 0.5]);
         assert_eq!(host.mode, Adventure);
         assert!(host.abilities.flying && host.abilities.may_fly);
-        crate::observer::switch(&mut host, &actor, false);
+        assert!(host.player_ref().set_game_mode(&mut host, Spectator));
         load();
         state::with(|s| s.returning_on_join.insert(42));
         host.chunk_loaded = false;
@@ -1056,7 +1057,7 @@ mod tests {
         assert_eq!(host.mode, Adventure);
         assert!(host.hidden && host.abilities.may_fly);
         assert!(host.slots[4].is_none());
-        crate::observer::switch(&mut host, &actor, false);
+        assert!(host.player_ref().set_game_mode(&mut host, Spectator));
         assert_eq!(host.mode, Spectator);
         toggle(&mut host, &actor);
         assert_eq!(host.mode, Adventure);
@@ -1066,7 +1067,6 @@ mod tests {
         // Closing the kit while flying in Interact must land before revoking flight.
         let leave_in_flight = |host: &mut RestoreHost, height| {
             toggle(host, &actor);
-            crate::observer::switch(host, &actor, true);
             host.abilities.flying = true;
             host.position[1] = height;
             toggle(host, &actor);
