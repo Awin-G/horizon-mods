@@ -264,7 +264,7 @@ fn team_homes(look: &Lookup, name: &str) -> Vec<Line> {
     let Some((team, cap, homes)) = teams.homes_of(name) else {
         return vec![Line::error(format!("No team called {name}."))];
     };
-    let mut out = vec![Line::header(format!(
+    let mut out = vec![Line::say(format!(
         "{team}'s homes ({} of {cap}){}",
         homes.len(),
         if homes.is_empty() { ": none." } else { ":" }

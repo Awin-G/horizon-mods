@@ -77,9 +77,18 @@ impl Hooks for Mod {
         command_line::registered(event.commands);
         // A command that does nothing here isn't offered by the chat box.
         let off = glue::disabled_words(host);
-        event
-            .commands
-            .retain(|c| c.usage == "order claim" || !command_line::is_one_of(&c.usage, &off));
+        event.commands.retain(|c| {
+            if c.usage == "order claim" {
+                return true;
+            }
+            !command_line::is_one_of(&c.usage, &off)
+                && !(off.contains(&"team") && c.usage.starts_with("claim trust-team "))
+                && !(off.contains(&"orders")
+                    && matches!(
+                        c.usage.as_str(),
+                        "market mine" | "market mail" | "shop mine" | "shop mail"
+                    ))
+        });
     }
 
     /// The commands a permission node decides.
@@ -163,15 +172,11 @@ impl Hooks for Mod {
     #[listener(priority = -200)]
     fn server_chat(
         &self,
-        host: &mut dyn ServerHost,
+        _host: &mut dyn ServerHost,
         event: &mut mod_api::ServerChatEvent<'_>,
     ) -> Flow {
-        // A line typed for the market's search is that and nothing else.
-        if glue::search_heard(&mut Game::new(host), event.player, event.raw_text) {
-            return Flow::Cancel;
-        }
-        // A player whose chat goes to their team: the line is theirs alone, no ping and no public line.
-        if glue::team_chat_heard(event.player, event.raw_text, event.replies) {
+        // Private trading replies take precedence over team chat and pings.
+        if glue::private_chat_heard(event.player, event.raw_text, event.replies) {
             return Flow::Cancel;
         }
         smp_chat::heard(event.player, event.raw_text);
@@ -232,6 +237,17 @@ impl Hooks for Mod {
         ) {
             glue::closed();
         }
+    }
+
+    fn serverbound_packet_body(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::ServerboundPacketBodyEvent<'_>,
+    ) -> Flow {
+        if event.packet.id.path() != "sign_update" {
+            return Flow::Continue;
+        }
+        cancel(glue::sign_reply(&Game::new(host), event.player, event.body))
     }
 
     /// A click in a menu a mod opened: the SMP's, when it is one.

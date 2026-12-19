@@ -1111,14 +1111,16 @@ impl Places {
                 &[
                     ("/sethome [name]", "Save a home where you stand."),
                     ("/home [name]", "Teleport to a saved home."),
-                    ("/homes", "List your homes (click to teleport)."),
+                    ("/homes", "Browse your homes."),
+                    ("/homes search <name>", "Find a home."),
                     ("/delhome [name]", "Delete a saved home."),
                 ],
                 None,
             ),
             "warp" | "warps" | "setwarp" | "delwarp" => {
                 let mut entries = vec![
-                    ("/warps", "List available server warps."),
+                    ("/warps", "Browse server warps."),
+                    ("/warps search <name>", "Find a warp."),
                     ("/warp <name>", "Teleport to a server warp."),
                 ];
                 if me.may.has(May::WarpManage) {
@@ -1145,15 +1147,22 @@ impl Places {
                 ],
                 None,
             ),
-            "rtp" | "wild" => smp_style::help_rows(
-                "Random Teleport",
-                &[smp_style::HelpRow::suggest(
+            "rtp" | "wild" => {
+                use smp_style::HelpRow;
+                let mut rows = vec![HelpRow::suggest(
                     "/rtp",
                     "/rtp",
-                    "Teleport to a random safe spot in the Overworld.",
-                )],
-                Some("Alias: /wild"),
-            ),
+                    "Find a random spot in the Overworld.",
+                )];
+                if self.config.rtp_near_distance > 0 {
+                    rows.push(HelpRow::suggest(
+                        "/rtp near",
+                        "/rtp near",
+                        "Stay close to spawn.",
+                    ));
+                }
+                smp_style::help_rows("Random Teleport", &rows, Some("Also available as /wild"))
+            }
             _ => vec![Out::Error("You may not use this command.".into())],
         };
         // Read-only and non-positional commands work without an in-world body (including console).
@@ -1184,13 +1193,26 @@ impl Places {
                 }
                 return Some(out);
             }
-            ("warps", []) => {
-                let names: Vec<&str> = self.data.warps.keys().map(String::as_str).collect();
-                return Some(if names.is_empty() {
-                    vec![smp_style::info("No warps yet.")]
-                } else {
-                    vec![smp_style::header(format!("Warps: {}", names.join(", ")))]
-                });
+            ("warps", [] | [_] | ["search", _]) => {
+                if self.data.warps.is_empty() {
+                    return Some(vec![smp_style::info("No warps yet.")]);
+                }
+                let query = words[1..]
+                    .last()
+                    .copied()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let mut out = vec![smp_style::header("Warps")];
+                for name in self.data.warps.keys().filter(|name| name.contains(&query)) {
+                    out.push(Out::Click(format!(" - {name}"), format!("/warp {name}")));
+                }
+                if out.len() == 1 {
+                    return Some(vec![Out::Click(
+                        "No matching warps. Show all".into(),
+                        "/warps".into(),
+                    )]);
+                }
+                return Some(out);
             }
             ("delwarp", [name]) if me.may.has(May::WarpManage) => {
                 return Some(
@@ -1239,23 +1261,39 @@ impl Places {
                 self.changed = true;
                 vec![smp_style::ok("The spawn is here now.")]
             }
-            ("homes", []) => {
+            ("homes", [] | [_] | ["search", _]) => {
+                let query = words[1..]
+                    .last()
+                    .copied()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
                 let homes = self.data.homes.get(&key);
                 let names: Vec<&str> = homes
                     .into_iter()
                     .flat_map(|h| h.keys())
+                    .filter(|name| name.contains(&query))
                     .map(String::as_str)
                     .collect();
                 let limit = self.home_limit(me.uuid);
+                if names.is_empty() && homes.is_some_and(|h| !h.is_empty()) {
+                    return Some(vec![Out::Click(
+                        "No matching homes. Show all".into(),
+                        "/homes".into(),
+                    )]);
+                }
                 if names.is_empty() {
                     return Some(vec![smp_style::info(format!(
                         "Your homes (0 of {limit}): none yet, /sethome [name]"
                     ))]);
                 }
-                let mut out = vec![smp_style::header(format!(
-                    "Your homes ({} of {limit}), click one to go there:",
-                    names.len()
-                ))];
+                let mut out = vec![smp_style::header(if query.is_empty() {
+                    format!(
+                        "Your homes ({} of {limit}), click one to go there:",
+                        names.len()
+                    )
+                } else {
+                    format!("Matching homes ({})", names.len())
+                })];
                 out.extend(
                     names
                         .iter()
@@ -1723,6 +1761,26 @@ mod tests {
     }
 
     #[test]
+    fn home_search_only_links_the_senders_matching_destinations() {
+        let d = dir();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        let here = [body(A, 7.0), body(B, 5.0)];
+        for (u, line) in [
+            (A, "sethome farm"),
+            (A, "sethome base"),
+            (B, "sethome farm2"),
+        ] {
+            p.command(&player(u, 0), &here, 0, line).unwrap();
+        }
+        let out = p
+            .command(&player(A, 0), &here, 0, "homes search AR")
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[1], Out::Click(_, cmd) if cmd == "/home farm"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn homes_grow_with_time_played() {
         let d = dir();
         let mut p = Places::open(&d, Config::default()).unwrap();
@@ -1949,7 +2007,18 @@ mod tests {
         p.command(&player(A, 3), &here, 0, "setspawn").unwrap();
         p.command(&player(A, 3), &here, 0, "setwarp Shop").unwrap();
         let out = p.command(&player(A, 0), &here, 0, "warps").unwrap();
-        assert_eq!(out, vec![smp_style::header("Warps: shop")]);
+        assert_eq!(
+            out,
+            vec![
+                smp_style::header("Warps"),
+                Out::Click(" - shop".into(), "/warp shop".into())
+            ]
+        );
+        assert_eq!(
+            p.command(&player(A, 0), &here, 0, "warps search HOP")
+                .unwrap(),
+            out
+        );
         p.command(&player(A, 0), &[body(A, 50.0)], 0, "spawn")
             .unwrap();
         let (_, go) = p.tick(&[body(A, 50.0)], 3_000);

@@ -39,7 +39,10 @@ pub(super) fn usages(commands: &mut Vec<Usage>) {
         "team disband",
         "team disband confirm",
         "team info [team:word]",
-        "team list [page:integer]",
+        "team help",
+        "team list",
+        "team list <filter:word>",
+        "team search <name:word> [page:integer]",
         "team pvp on",
         "team pvp off",
         "team chat <message:text>",
@@ -212,11 +215,12 @@ fn queue(team: u64, from: u128, text: &str) {
 /// A player's chat line (`server_chat`): taken for their team when their chat is switched to it. True when
 /// taken, and the public chat doesn't get it. While Teams is off the line is still taken, never made public, and
 /// the sender's chat goes back to public with a word.
-pub(super) fn chat_heard(from: u128, text: &str, replies: &mut Vec<Text>) -> bool {
-    let mut state = super::STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(s) = state.as_mut() else {
-        return false;
-    };
+pub(super) fn chat_heard(
+    s: &mut super::Smp,
+    from: u128,
+    text: &str,
+    replies: &mut Vec<Text>,
+) -> bool {
     let on = s.switches.on(Part::Teams);
     let Ok(teams) = &mut s.teams else {
         return false;

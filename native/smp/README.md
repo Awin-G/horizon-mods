@@ -21,13 +21,16 @@ header and footer).
 | `/eco give <player> <amount> <reason>`, `/money give ...` | `smp.eco`: makes money for a player (an event prize, a bug refund); everyone reads it with the reason, and the audit log keeps it |
 | `/eco take <player> <amount> [reason]`, `/money take ...` | `smp.eco`: takes a cheat's gains out of the game, logged with the reason |
 | `/eco stats` | the money supply and where it sits, what the server made and destroyed today, how evenly money is spread |
-| `/ah` | the auction house: a chest menu that opens on every listing. The bottom bar has a category filter and a sort (cheapest, most expensive, newest, oldest, random): click for the next, right click for the one before. Click a listing to buy it or bid; your listings (click to take one back) and your mail are in the bar too. Holders of `smp.admin.auction` get a button on a listing's page that ends it, a bid paid back |
-| `/ah sell <price> [count]` | lists the stack in your hand (or part of it), whole (enchantments, name, contents...), at a fixed price, for `listing_hours` (48); listing is free |
-| `/ah auction <start> [hours]` | auctions the stack in your hand from a starting bid, for 1 to 24 hours (12) |
+| `/ah` | Search listings, filter by sale type and sort by price or time. Click a listing to review it or a stack in your inventory to list it. Create Listing opens the item picker. With Market orders enabled, My Trades and `/ah mine` show all active trades, including Sell Offers. Right-click My Trades for leading bids. |
+| `/ah sell <price> [count]` | Set a fixed price for the whole lot. Eligible plain stacks open a Market Sell Offer for review, with the unit price rounded up to whole coins. Other stacks use Buy Now. |
+| `/ah auction <start> [hours]` | auctions the stack in your hand from a starting bid, for 1 to 48 hours (24 by default) |
 | `/ah bid <listing> <amount>`, `/ah buy <listing>` | bids (the money is held until someone bids more or it ends), buys a fixed-price listing |
 | `/ah cancel <listing>`, `/ah claim`, `/ah search <words>`, `/ah mine`, `/ah mail` | takes back a listing nobody bid on (`smp.admin.auction`: anyone's); gives you your mail; the menu on a search, your listings, your mail |
-| `/shop` | the same menu as `/market` |
-| `/market [item]` | the moving market as a chest menu: categories, each item's price, its move over 1 h and 24 h and its volume; an item's page buys or sells 1, 16 or 64, sells all you carry, and gives its price chart as a map; the lists filter (all, buyable, sellable), sort (default, A-Z, Z-A, lowest, highest price) and search by name |
+| `/market [item]`, `/shop [item]` | Browse categories or open an item to trade, place orders and get price charts. Right-click an item to favorite it. Owned shows plain items in your inventory. |
+| `/market search [words]`, `/shop search [words]` | Search across categories. Omit the words for a private prompt. |
+| `/orders`, `/orders search [words]` | Open Market with Player Trades selected. Each item appears once. Filter by Players Buying or Players Selling for one side of the order book. |
+| `/market mine`, `/orders mine`, `/shop mine` | Open My Trades to edit or cancel orders and review listings and bids. |
+| `/market mail`, `/orders mail`, `/shop mail` | View your deliveries. In trading menus, left-click the chest to claim or right-click to open the mailbox. |
 | `/worth [item]` | an item's price, the same to buy and to sell (the one in your hand without a name) |
 | `/sell` | an empty chest menu: click stacks of your inventory to put them in (click one in the menu to take it back). When you close it, the plain items the market buys are sold and everything else comes back to your inventory (dropped at your feet if it no longer fits; in your `/ah` mail if you left or the server stopped). `/sell` takes no arguments: `/sell all`, `/sell hand` and `/sell <item>` are gone |
 | `/buy <item> [count]` | buys from the market, only what fits in your inventory |
@@ -164,21 +167,44 @@ activity ("Diamond supply up 40% today", sales against the day before's, at leas
 `news_min_volume`) go to everyone's chat and to `web/market.json` for Kira to post. `enabled: false` keeps the
 fixed prices of 0.23. For other mods: `Market::spot`, `volume(id, now, hours)`, `history(id, Span)`.
 
-**`/market`.** A 6-row chest menu: the shop's categories and the day's movers; a category's items, each with its
-buy and sell price and its change over 1 h and 24 h (green ▲, red ▼); an item's page with its
-base price , buttons to buy or sell 1, 16 and 64 (what they come to
-along the curve), sell all of it you carry, and the price chart over 24 hours or 7 days, given as a filled map (128 × 128,
-drawn by the server: the curve green when it rose, red when it fell, the price, the change, the low and high). A
-chart map is drawn again each minute for whoever carries it, and once a minute the open menus follow the prices.
-`/market <item>` opens the item's page. `/worth` adds the item's moves and volume.
+**`/market`.** Opens on All Items, 35 per page. The star opens Favorites
+and the head opens My Trades. The mailbox stays visible on Market, My Trades and Auction House.
+Left-click to claim what fits or right-click to view deliveries. Use the spyglass to search, the bookshelf to
+choose a category and the hopper to filter or sort. In Categories, the compass goes back to
+All Items. The gold arrows wrap between pages.
+Back returns to the previous menu and page. Opening a menu by command starts a new visit with Back to Game.
+Market, My Trades and Auction House remember favorites and sorting. Filters and searches last for one visit.
 
-A category's page and the search results have three buttons on the bottom row: **Filter** (all items, buyable only,
-sellable only), **Sort** (default, A-Z, Z-A, lowest price, highest price: what the market asks, or what it pays for an
-item it doesn't sell and under "sellable only") and **Search**. Each click on the first two steps to the next choice
-and goes back to the first page; a player's choices are kept until the server stops. **Search** (also on the first
-page) closes the menu and takes the player's next chat line, within 60 seconds, as the words to look for (every word
-in the item's name, in any category); the line isn't sent to chat, and `cancel` opens the first page again. The
-results are a list like a category's, and Back from an item's page returns to them.
+**My Trades** shows orders, listings and leading bids together. The bell filters by trade
+type. Market orders for the same item share one slot. Open a group to see green
+buy orders (highest bid first) followed by red sell offers (lowest price first).
+Each banner shows the quantity remaining. Equal prices go oldest first.
+Posting a Market offer from the Auction House opens My Sell Offers. Back returns to the
+auction page you came from. A fully filled sale has no open offer and gives you a receipt.
+
+Market defaults to **Popular**, ranked by distinct traders over seven days, then by active
+order owners. With no activity, the opening page mixes items from across the catalog.
+Right-click an item to add or remove a favorite.
+
+**Search, quantities, prices and bids** use a private sign. Type on the first line and
+select Done within 60 seconds. Edits start with the current amount. Clear the first
+line and select Done to go back. If a sign cannot open, the
+menu asks for a private chat reply instead. Type `cancel` there to return.
+Market searches across categories. Use `or` or `|` between alternatives.
+Right-click Search to clear it.
+Back from an item restores the list and page you opened it from.
+
+**`/market <item>`** opens the item directly. Buy on the left and sell on the right.
+Choose an instant trade, then click a quantity to trade at the displayed total.
+Use the banners to place orders. While choosing a price, hover over the item for
+other players' best bid and lowest offer. Click the item to show the order book,
+then click again to return to the two prices. Click the map for 24 hours of price
+history or right-click for seven days.
+
+The **Order Book** under the map shows all active player orders for this item, including yours.
+Each banner combines the remaining quantity at one price, with the highest bids first in green
+and the lowest offers first in red. When more than 35 prices are active, the last banner on
+each crowded side groups the remaining prices into a range. Hover for the total quantity.
 
 **The shop.** `/shop` opens the same menu as `/market`, on the market's prices: the categories of `config.json`'s `shop` (an
 item in none goes under "Other"). It goes through the market's own rules (survival or adventure only,
@@ -379,7 +405,14 @@ get in a bed; `presence.afk_announce` tells everyone instead of only them. A pla
 `presence.spam_commands` (8) of the SMP's commands in `presence.spam_seconds` (5); holders of `smp.spam.bypass` aren't
 limited. All of it is looked at once a second.
 
-**The auction house.** Players sell to players: a listing is a fixed price or a timed auction. The listed items
+**The auction house.** Click the clock to cycle through 2, 6, 12, 24 and 48 hours. Right-click cycles backwards.
+The clock count shows the selected hours. Back lets you change the sale type.
+Discard Listing returns you to the Auction House with your stack.
+For a Market Sell Offer, enter the minimum for the whole stack. The Market rounds
+up to whole coins per item. Hover over the price sign to see the conversion.
+If buyers already offer more, the confirmation shows the higher payout.
+The old 12-hour default and 24-hour limit upgrade together to 24 and 48 hours.
+Players sell to players: a listing is a fixed price or a timed auction. The listed items
 leave the seller's inventory at once; what doesn't sell, what an auction's winner gets, and what didn't fit in a
 buyer's inventory wait in the player's mail (`/ah claim`, or the menu's mail page; as much as fits, the rest stays).
 A purchase takes the whole listing: the listing leaves first, the items move, then the money (the seller gets the
@@ -397,8 +430,8 @@ itself (its tooltip), with the listing's price, seller and time under it. A stac
 back the same (its data written and read back equal); not market charts (free at `/market`), nor a stack holding
 more than 32 KiB of data (a box of books). Listings and mail from before 0.31 hold plain items and are given back as
 before. Survival and adventure players only. `config.json`'s `auction`:
-`enabled`, `start_listings` (5 a player to start), `listing_every_hours` (2: one more listing per this many hours played), `max_listings` (50), `listing_hours` (48), `auction_hours` (12),
-`auction_hours_max` (24), `bid_step_percent` (5: the smallest raise), `snipe_seconds` (60), `sale_tax_percent` (0: optional percentage fee on completed sales only, clamped `0..=50`, integer floor, burned as `auction_tax`; listing stays free and buyers always pay the exact listed/winning price). Ended listings are
+`enabled`, `start_listings` (5 a player to start), `listing_every_hours` (2: one more listing per this many hours played), `max_listings` (50), `listing_hours` (48), `auction_hours` (24),
+`auction_hours_max` (48), `bid_step_percent` (5: the smallest raise), `snipe_seconds` (60), `sale_tax_percent` (0: optional percentage fee on completed sales only, clamped `0..=50`, integer floor, burned as `auction_tax`; listing stays free and buyers always pay the exact listed/winning price). Ended listings are
 looked at once a second (a pass over the open listings).
 
 **Money in and out.** Money enters the game through what the market buys from players, the daily reward, the
@@ -573,12 +606,6 @@ server is the owners' decision.
   cannot break, ignite, or place blocks inside claimed chunks while villager/allay/piglin/sheep/snow-golem farms keep
   vanilla behavior. No mod API change.
 
-### 0.38.23
-
-- Claims: `/claims` and `/smpadmin claims <player>` now list one line per area (`x 0 to 31, z 0 to 15 (2 chunks)`)
-  under a heading per dimension (`Overworld:`, `The Nether:`), so each fits on a chat line instead of wrapping. No
-  mod API change.
-
 ### 0.39.0
 
 - Claims: `/claim settings`, a chest menu of 20 per-owner toggles (13 for what visitors may do, 6 for what the world may
@@ -589,15 +616,8 @@ server is the owners' decision.
   in a dispenser count as fluids. Going back to 0.38 or older keeps claims and trust but drops `settings` on that
   release's next claim save, so every owner is back on the defaults. No mod API change.
 
-### 0.39.1
+### 0.38.22
 
-- SMP commands now offer clickable help and typed suggestions. Cancelling a sell order returns items to inventory
-  first. Use `/order claim` for overflow, even while orders are closed.
-- The sell box flags stale quotes and keeps the original payout protection until you change its contents.
-  Order routing accounts for seller tax on the fill, and failed settlements roll back partial audit writes.
-
-### 0.39.2
-
-- Set `market.recipe_sell` to `true` to link NPC payouts for crafted items to their ingredients.
-  Reversible storage conversions retain full value. Other recipes use `market.recipe_salvage_percent`
-  (default 85, range 1–100). The feature defaults to off.
+- Claims: `/claims` and `/smpadmin claims <player>` now list one line per area (`x 0 to 31, z 0 to 15 (2 chunks)`)
+  under a heading per dimension (`Overworld:`, `The Nether:`), so each fits on a chat line instead of wrapping. No
+  mod API change.

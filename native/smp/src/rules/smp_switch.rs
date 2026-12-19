@@ -124,6 +124,7 @@ struct Data {
     off: BTreeMap<String, Off>,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Switches {
     path: PathBuf,
     data: Data,

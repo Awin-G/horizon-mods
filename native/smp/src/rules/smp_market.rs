@@ -51,6 +51,16 @@ pub struct Price {
     pub sell: i64,
 }
 
+impl Price {
+    pub fn reference(self) -> f64 {
+        if self.buy > 0 {
+            self.buy as f64
+        } else {
+            self.sell as f64
+        }
+    }
+}
+
 /// `config.json`'s `market`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -960,24 +970,58 @@ impl Market {
         self.book.history(id, span)
     }
 
-    /// The change of `id`'s mid over the last `minutes`, in percent.
     pub fn change(&self, id: &str, now: i64, minutes: u32) -> Option<f64> {
-        let mid = self.spot(id)?.mid;
-        self.book.change(id, now, minutes, mid)
+        self.book
+            .change(id, now, minutes, self.price(id).reference())
     }
 
     /// The minute timer, called once a second: whether prices moved.
     pub fn tick(&mut self, now: i64) -> bool {
-        if !self.config.enabled || !self.config.dynamic.enabled {
+        self.tick_with_orders(now, None)
+    }
+
+    pub fn tick_with_orders(&mut self, now: i64, economy: Option<&Economy>) -> bool {
+        if !self.config.enabled
+            || !self.config.dynamic.enabled
+            || now.div_euclid(MINUTE_MS) <= self.book.minute.div_euclid(MINUTE_MS)
+        {
             return false;
         }
-        let mids: BTreeMap<String, f64> = self
+        let mut prices: BTreeMap<_, _> = self
             .config
             .items
-            .iter()
-            .map(|(id, p)| (id.clone(), base_mid(p.buy, p.sell)))
+            .keys()
+            .map(|id| {
+                let buy = if self.base(id).buy > 0 {
+                    self.value(id, 1, true).0
+                } else {
+                    0
+                };
+                let sell = if self.can_npc_sell(id) {
+                    self.value(id, 1, false).0
+                } else {
+                    0
+                };
+                (id.clone(), Price { buy, sell })
+            })
             .collect();
-        let moved = self.book.tick(&self.config.dynamic, &mids, now);
+        // History is public. Individual viewers skip their own orders only at the live endpoint.
+        if self.config.orders.enabled
+            && let Some(e) = economy
+        {
+            for (id, summary) in e.orders.summaries(now) {
+                if let Some(p) = prices.get_mut(id) {
+                    if summary.asks.count > 0 && (p.buy == 0 || summary.asks.best < p.buy) {
+                        p.buy = summary.asks.best;
+                    }
+                    p.sell = p.sell.max(super::smp_orderbook::net_unit_price(
+                        summary.bids.best,
+                        self.config.orders.tax_percent,
+                    ));
+                }
+            }
+        }
+        let moved = self.book.tick(&self.config.dynamic, &prices, now);
         self.book_dirty |= moved;
         moved
     }
@@ -1011,7 +1055,7 @@ impl Market {
             .config
             .items
             .keys()
-            .filter_map(|id| Some((id.clone(), title_name(id), self.spot(id)?.mid)))
+            .map(|id| (id.clone(), title_name(id), self.price(id).reference()))
             .collect();
         let lines = self.book.summary(&self.config.dynamic, &items, now);
         self.book.last_summary.clone_from(&lines);
@@ -1131,29 +1175,22 @@ impl Market {
         if self.can_npc_sell(&id)
             && let Some(link) = self.recipe_link(&id)
         {
-            if link.reversible
+            let line = if link.reversible
                 && let Some((src, num, den)) = &link.display_source
             {
-                let qty_str = if *den == 1 {
-                    format!("{num}× {}", title_name(src))
+                let quantity = if *den == 1 {
+                    format!("{num}×")
                 } else {
-                    format!("{num}/{den} {}", title_name(src))
+                    format!("{num}/{den}")
                 };
-                out.push(smp_style::kv(
-                    "Linked",
-                    format!("100% of {qty_str}"),
-                    smp_style::DARK_GRAY,
-                    None,
-                ));
+                format!("Linked: 100% of {quantity} {}", title_name(src))
             } else {
-                let pct = self.config.recipe_salvage_percent.clamp(1, 100);
-                out.push(smp_style::kv(
-                    "Salvage",
-                    format!("{pct}% of ingredients"),
-                    smp_style::DARK_GRAY,
-                    None,
-                ));
-            }
+                format!(
+                    "Salvage: {}% of ingredients",
+                    self.config.recipe_salvage_percent
+                )
+            };
+            out.push(Out::Styled(line, "dark_gray"));
         }
         if self.config.dynamic.enabled {
             out.push(smp_style::kv(
@@ -1747,7 +1784,8 @@ impl WebView {
                         sell: base.sell,
                     }
                 };
-                let change = |m| self.book.change(id, now, m, q.mid).map(cents);
+                let reference = if base.buy > 0 { q.buy } else { q.sell };
+                let change = |m| self.book.change(id, now, m, reference as f64).map(cents);
                 let category = categories
                     .iter()
                     .find(|c| c.1.contains(id))
@@ -2081,8 +2119,8 @@ mod tests {
             worth,
             [
                 smp_style::subject("Diamond"),
-                smp_style::kv("Buy", "200 coins each", "green", None),
-                smp_style::kv("Sell", "200 coins each", "gold", None)
+                smp_style::kv("Buy", "200 coins each", "red", None),
+                smp_style::kv("Sell", "200 coins each", "green", None)
             ]
         );
         m.config.enabled = false;
@@ -2889,11 +2927,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             worth[1],
-            smp_style::kv("Buy", "240 coins each", "green", None)
+            smp_style::kv("Buy", "240 coins each", "red", None)
         );
         assert_eq!(
             worth[2],
-            smp_style::kv("Sell", "8 coins each", "gold", None)
+            smp_style::kv("Sell", "8 coins each", "green", None)
         );
         e.adjust("test_funds", me.uuid, 1_000_000, "").unwrap();
         let mut b = bag(&[], 64 * 36);
@@ -3129,11 +3167,68 @@ mod tests {
         let (e, _, me, dir) = setup_with("worth-rev", fixed());
         let mut b = bag(&[], 0);
         let out = m.worth(&e, &me, &mut b, &["diamond_block"]);
-        let text: Vec<String> = out.iter().map(Out::plain).collect();
+        let text: Vec<String> = out
+            .into_iter()
+            .filter_map(|line| match line {
+                Out::Styled(s, _) => Some(s),
+                _ => None,
+            })
+            .collect();
         assert!(
             text.iter()
                 .any(|l| l.contains("Linked") && l.contains("100% of 9× Diamond")),
             "{text:?}"
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn smoker_history_and_live_prices_use_salvage_and_the_best_visible_orders() {
+        let mut config = option_b_config();
+        config.orders.enabled = true;
+        let item = "minecraft:smoker";
+        config
+            .items
+            .insert(item.into(), Price { buy: 45, sell: 45 });
+        config
+            .items
+            .insert("minecraft:oak_log".into(), Price { buy: 7, sell: 7 });
+        let (mut e, _, _, dir) = setup("chart");
+        let mut market = Market::new(config, &option_b_recipes());
+        let start = 1_800_000_000_000;
+        e.now = start;
+        market.tick_with_orders(start, Some(&e));
+        assert_eq!(
+            market.unit_prices(Some(&e), 4, item, 0),
+            Price { buy: 52, sell: 20 }
+        );
+        market.tick_with_orders(start + MINUTE_MS, Some(&e));
+        let order = |id, price| serde_json::json!({"id":id,"item":item,"owner":crate::smp_store::uuid_string(2),"unit_price":price,"remaining_qty":10,"total_qty":10,"expires_ms":start+3600000});
+        let mut bid = order(2, 40);
+        bid["escrow_coins"] = 400.into();
+        e.orders = crate::smp_orderbook::Orders::load(Some(
+            &serde_json::json!({"last_id":2,"asks":{"1":order(1,48)},"bids":{"2":bid}}),
+        ))
+        .unwrap();
+        assert_eq!(
+            market.unit_prices(Some(&e), 4, item, 0),
+            Price { buy: 48, sell: 39 }
+        );
+        assert_eq!(
+            market.unit_prices(Some(&e), 2, item, 0),
+            Price { buy: 52, sell: 20 }
+        );
+        market.tick_with_orders(start + 2 * MINUTE_MS, Some(&e));
+        let history = market.history(item, Span::Minute);
+        assert_eq!((history[0].price, history[1].price), (52.0, 48.0));
+        let closes: Vec<_> = market
+            .book
+            .chart_history(item, Span::Minute)
+            .map(|(_, quote)| quote.unwrap())
+            .collect();
+        assert_eq!(
+            closes,
+            [Price { buy: 52, sell: 20 }, Price { buy: 48, sell: 39 }]
         );
         fs::remove_dir_all(dir).ok();
     }
@@ -3193,7 +3288,13 @@ mod tests {
         let (e, _, me, dir) = setup_with("worth-salv", fixed());
         let mut b = bag(&[], 0);
         let out = m.worth(&e, &me, &mut b, &["smoker"]);
-        let text: Vec<String> = out.iter().map(Out::plain).collect();
+        let text: Vec<String> = out
+            .into_iter()
+            .filter_map(|line| match line {
+                Out::Styled(s, _) => Some(s),
+                _ => None,
+            })
+            .collect();
         assert!(
             text.iter()
                 .any(|l| l.contains("Salvage") && l.contains("85% of ingredients")),
@@ -3336,7 +3437,6 @@ mod tests {
         let mut c = option_b_config();
         c.orders.enabled = true;
         c.orders.tax_percent = 3;
-        c.orders.min_order_coins = 1;
         let (mut e, _, me, dir) = setup_with("option-b-ob", fixed());
         let mut m = Market::new(c, &recipes);
         let buyer = Player {

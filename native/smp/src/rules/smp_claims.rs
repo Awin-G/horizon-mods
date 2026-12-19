@@ -697,11 +697,8 @@ impl Claims {
                 &[
                     HelpRow::suggest("/claim", "/claim", "Claim the chunk you stand in."),
                     HelpRow::run("/claim info", "Check who owns this chunk."),
-                    HelpRow::run("/claim show", "Toggle nearby claim borders."),
-                    HelpRow::run(
-                        "/claim settings",
-                        "Manage visitor, world and PvP permissions.",
-                    ),
+                    HelpRow::run("/claim show", "Outline nearby claims."),
+                    HelpRow::run("/claim settings", "Change access to your claims."),
                     HelpRow::suggest("/unclaim", "/unclaim", "Release your claim on this chunk."),
                     HelpRow::run("/claims", "List your claimed chunks and trusted players."),
                     HelpRow::run("/claims map", "Show a chunk map around you."),
@@ -770,7 +767,7 @@ impl Claims {
                     }
                 }
             },
-            ("claim", ["info"]) => vec![match self.chunk_owner(here, cx, cz) {
+            ("claim" | "claims", ["info"]) => vec![match self.chunk_owner(here, cx, cz) {
                 Some(u) => smp_style::header(format!("This chunk ({blocks}) is {}'s.", name_of(u))),
                 None => smp_style::ok(format!("This chunk ({blocks}) is free: /claim it.")),
             }],
@@ -809,7 +806,7 @@ impl Claims {
                 Some(u) => vec![Out::Error(format!("This chunk is {}'s.", name_of(u)))],
                 None => vec![Out::Error("This chunk isn't claimed.".into())],
             },
-            ("claims", ["map"]) => {
+            ("claim" | "claims", ["map"]) => {
                 let mut out = vec![smp_style::header(format!(
                     "Claims around chunk {cx} {cz}, north up (O you, # yours, + trusts you, X someone else's, - free):"
                 ))];
@@ -2353,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn the_usage_line_names_settings() {
+    fn claim_help_links_to_settings() {
         let d = dir();
         let mut c = alex_land(&d);
         let out = c
@@ -2367,10 +2364,9 @@ mod tests {
                 "claim bogus",
             )
             .unwrap();
-        assert!(
-            out.iter()
-                .any(|line| line.plain().contains("/claim settings"))
-        );
+        assert!(out.iter().any(|entry| matches!(entry, Out::Rich(spans) if spans.iter().any(|span|
+            span.text == "/claim settings" && matches!(&span.click, Some((smp_style::SpanClick::Run(cmd), _)) if cmd == "/claim settings")
+        ))));
         let _ = std::fs::remove_dir_all(d);
     }
 }
