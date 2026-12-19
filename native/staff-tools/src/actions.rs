@@ -8,7 +8,7 @@ use crate::freeze::Frozen;
 use crate::lastpos;
 use crate::reports::{Entry, PAGE};
 use crate::state::{self, Actor, message, notify, plain, record, tell};
-use crate::{perm, store};
+use crate::{observer, perm, store};
 
 /// Hides a vanished player from those without `staff-tools.vanish.see`, or shows them.
 pub fn apply_vanish(host: &mut dyn ServerHost, uuid: u128, vanished: bool) {
@@ -31,7 +31,22 @@ pub fn apply_vanish(host: &mut dyn ServerHost, uuid: u128, vanished: bool) {
     }
 }
 
-/// Vanishes `actor`'s player (or the one named) or shows them: false when nothing changed.
+pub fn save_vanish(uuid: u128, name: &str, original: Option<observer::Original>) -> bool {
+    let result = state::with(|s| match &mut s.vanish {
+        Ok(v) => v.set(uuid, name, original),
+        Err(e) => Err(e.clone()),
+    });
+    match result {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            eprintln!("[staff-tools] vanish: {e}");
+            false
+        }
+        None => false,
+    }
+}
+
+/// Keep the profile hidden until both the safe return and the file write succeed.
 pub fn set_vanish(
     host: &mut dyn ServerHost,
     actor: &Actor,
@@ -39,21 +54,35 @@ pub fn set_vanish(
     name: &str,
     vanished: bool,
 ) -> bool {
-    let saved = state::with(|s| match &mut s.vanish {
-        Ok(v) if v.is(uuid) == vanished => Ok(false),
-        Ok(v) => v.set(uuid, name, vanished).map(|()| true),
-        Err(e) => Err(e.clone()),
-    });
-    match saved {
-        Some(Ok(true)) => {}
-        Some(Ok(false)) | None => return false,
-        Some(Err(e)) => {
-            eprintln!("[staff-tools] vanish: {e}");
-            actor.answer(host, "vanish-broken", &[]);
+    if state::with(|s| s.vanished(uuid)) == Some(vanished) {
+        return false;
+    }
+    let original = if vanished {
+        let Some(original) = observer::before_vanish(host, uuid) else {
+            actor.answer(host, "observer-failed", &[]);
+            return false;
+        };
+        Some(original)
+    } else {
+        if let Err(key) = observer::restore(host, uuid) {
+            actor.answer(host, key, &[]);
             return false;
         }
+        None
+    };
+    if !save_vanish(uuid, name, original) {
+        if !vanished && let Some(player) = host.player(uuid) {
+            observer::maintain(host, player);
+        }
+        actor.answer(host, "vanish-broken", &[]);
+        return false;
     }
+    state::with(|s| s.reset_observer(uuid));
     apply_vanish(host, uuid, vanished);
+    if vanished && let Some(player) = host.player(uuid) {
+        observer::maintain(host, player);
+        observer::show_hint(host, player);
+    }
     let (own, staff, action) = if vanished {
         ("vanish-on", "vanish-staff-on", "vanish")
     } else {

@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store;
+use crate::{observer::Original, store};
 
 /// `vanish.json`: the vanished players by UUID, with the name last seen.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
     vanished: BTreeMap<String, String>,
+    /// Written before entering spectator, including on the first join after an upgrade.
+    original: BTreeMap<String, Original>,
 }
 
 pub struct Vanish {
@@ -30,6 +32,7 @@ impl Vanish {
                 .into_iter()
                 .map(|u| (store::uuid_string(u), "?".to_owned()))
                 .collect(),
+            ..Data::default()
         })?;
         Ok(Self { path, data })
     }
@@ -46,22 +49,35 @@ impl Vanish {
         self.data.vanished.values().map(String::as_str).collect()
     }
 
-    /// Vanishes the player or shows them, and saves. Nothing changes when the save fails.
-    pub fn set(&mut self, uuid: u128, name: &str, vanished: bool) -> Result<(), String> {
+    pub fn original(&self, uuid: u128) -> Option<Original> {
+        self.data.original.get(&store::uuid_string(uuid)).copied()
+    }
+
+    /// The server already applied a manual change. Even if persistence fails, never
+    /// restore the previous (possibly more privileged) mode when the player appears.
+    pub fn remember_mode(&mut self, uuid: u128, mode: Original) -> Result<(), String> {
+        self.data.original.insert(store::uuid_string(uuid), mode);
+        store::write_json(&self.path, &self.data)
+    }
+
+    /// Commit the visibility and return mode in the same atomic write.
+    pub fn set(
+        &mut self,
+        uuid: u128,
+        name: &str,
+        original: Option<Original>,
+    ) -> Result<(), String> {
         let key = store::uuid_string(uuid);
-        let before = if vanished {
-            self.data.vanished.insert(key.clone(), name.to_owned())
+        let mut next = self.data.clone();
+        if let Some(original) = original {
+            next.vanished.insert(key.clone(), name.to_owned());
+            next.original.insert(key, original);
         } else {
-            self.data.vanished.remove(&key)
-        };
-        let saved = store::write_json(&self.path, &self.data);
-        if saved.is_err() {
-            match (vanished, before) {
-                (_, Some(name)) => self.data.vanished.insert(key, name),
-                (true, None) => self.data.vanished.remove(&key),
-                (false, None) => None,
-            };
+            next.vanished.remove(&key);
+            next.original.remove(&key);
         }
-        saved
+        store::write_json(&self.path, &next)?;
+        self.data = next;
+        Ok(())
     }
 }

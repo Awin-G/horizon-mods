@@ -11,7 +11,7 @@ pub const ROWS: u8 = 6;
 pub const SIZE: usize = 54;
 /// The bottom row's buttons.
 const INFO: usize = 49;
-pub const CLOSE_SLOT: usize = 53;
+pub const CLOSE_SLOT: usize = 45;
 const CLOSE: usize = CLOSE_SLOT;
 
 /// Which inventory: the player's 41 slots (0..36 main, 36..40 armour feet to

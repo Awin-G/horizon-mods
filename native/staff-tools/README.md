@@ -5,9 +5,12 @@ with operator levels, and with a permission handler such as `permissions` when o
 
 ## Commands
 
+`/staff` or `/staff help` lists the staff commands you can use. Players can use `/report` for reporting instructions.
+
 | Command | Node | Without a handler | What it does |
 |---|---|---|---|
-| `/vanish`, `/vanish list` | `staff-tools.vanish` | op 3 | out of the Tab list and the world for everyone without `staff-tools.vanish.see` (op 3); lasts over a rejoin and a restart |
+| `/vanish`, `/vanish list` | `staff-tools.vanish` | op 3 | Keep your hotbar and fly while hidden from everyone without `staff-tools.vanish.see` (op 3) across rejoins and restarts |
+| `/vanish interact`, `/vanish observe` | `staff-tools.vanish` | op 3 | switch between the original game mode and spectator flight while hidden |
 | `/invsee <player>` | `staff-tools.invsee` | op 3 | their inventory in a chest menu, online or off; click to take or put a stack |
 | `/endersee <player>` | `staff-tools.endersee` | op 3 | the same for their ender chest |
 | `/invrestore <player> list`, `/invrestore <player> [index] [force]` | `staff-tools.invrestore` | op 3 | list or restore a player's pre-death inventory, armor, offhand, and XP (last 10 deaths saved automatically) |
@@ -40,12 +43,25 @@ attacking, no clicking in their inventory or containers, no picking up, and no c
 usual. The mod never changes their inventory. They take no damage while frozen (`/kill` and the void still apply). The freeze
 holds over leaving, rejoining and restarts until `/unfreeze`, and an offline player can be frozen.
 
+`/unfreeze` takes the player's name, their UUID, or the name they were frozen under, so a player who renamed while
+frozen can still be let go. `/freeze list` shows who is frozen.
+
 ## Staff mode
 
-`/staffmode` saves your inventory to disk and gives you the kit: vanish toggle, freeze (right-click a player),
-inventory (right-click a player; aimed by where you look, within 5 blocks, since the game doesn't tell mods of a click on a player) and random teleport. While in it you can fly, and you can't build, use entities, attack,
-pick up or move items, and you take no damage. Right-clicking a chest or other container shows what is in it
-without opening it (no lid, no sound), as a menu you can't take from; doors, buttons and levers still work. A kit item you drop vanishes and comes back to its slot. It also vanishes you (`[staff_mode] vanish`).
+`/vanish` keeps your game mode, inventory and tools and lets you fly. Sneak works normally.
+Manual game mode changes with `/gamemode` or F3+F4 persist through rejoining and leaving vanish.
+For a temporary switch, use `/vanish observe` to fly through blocks and `/vanish interact` to return.
+Rejoining ends a temporary Observer session when safe.
+
+Run `/vanish` again to appear and restore your flight settings. If you're inside a
+block or high above the ground, it looks for a safe spot nearby. If none is available, fly closer to open ground
+and try again.
+
+`/staffmode` saves your inventory to disk and gives you the kit with vanish, freeze, inventory inspection
+and random teleport. It starts vanish when `[staff_mode] vanish` is enabled and you have
+permission. In Interact, right-click a player within five blocks to use freeze or inventory inspection.
+Staff mode allows flight and protects the kit in both modes. Building, attacks, item pickup and inventory moves
+stay disabled. Right-click a chest to inspect its contents silently. Doors, buttons and levers work in Interact.
 
 `/staffmode` again gives your inventory back. So does leaving the server. After a crash it comes back at your next
 join. If the server's own save of you turns out to be from before you entered, that save is kept as it is (it
@@ -56,13 +72,9 @@ Leaving the server doesn't end a vanish: only `/vanish` and `/staffmode` do. A v
 players who can't see them as an unsigned line (a signed one fails validation for a player who doesn't know the
 sender), and a container they right-click is shown the same silent way.
 
-## Known limit
-
-A vanish is applied to a player once they have joined, so after a **server restart** a vanished player's first join
-is announced. Rejoins while the server runs stay quiet.
-
-`/unfreeze` takes the player's name, their UUID, or the name they were frozen under, so a player who renamed while
-frozen can still be let go. `/freeze list` shows who is frozen.
+The mod requests visibility filtering during spawn and reapplies it on login.
+Whether the first join announcement and player list update are hidden after a restart
+depends on when the server makes the player available to the spawn hook.
 
 ## Purge
 

@@ -1,7 +1,7 @@
 //! Staff mode in the game: the inventory behind `staffmode.rs`, `/staffmode`, the kit's right
 //! clicks, and handing back what a held player threw.
 
-use mod_api::{Compound, HostTransaction, ItemStack, PlayerRef, ServerHost, Tag, Text};
+use mod_api::{Compound, HostTransaction, ItemStack, PlayerRef, ServerHost, Tag};
 
 use crate::invsee::Kind;
 use crate::staffmode::{Bag, Joined, MARK, SLOTS, Tool};
@@ -48,7 +48,7 @@ fn write_slots(
 /// Puts a stack in the player's inventory (their held slot first), and drops what doesn't fit.
 pub fn give(host: &mut dyn ServerHost, uuid: u128, mut stack: ItemStack) {
     // A kit item is never handed back nor dropped into the world: `restock` makes it again.
-    if tool_of(&stack).is_some() {
+    if is_kit(&stack) {
         return;
     }
     let Some(player) = host.player(uuid) else {
@@ -163,8 +163,8 @@ impl Bag for HostBag<'_> {
         Some(stack)
     }
 
-    fn tool(&self, stack: &ItemStack) -> Option<Tool> {
-        tool_of(stack)
+    fn is_kit(&self, stack: &ItemStack) -> bool {
+        is_kit(stack)
     }
 
     fn give(&mut self, stack: ItemStack) {
@@ -174,12 +174,20 @@ impl Bag for HostBag<'_> {
 
 /// The kit item `stack` is, by its mark.
 pub fn tool_of(stack: &ItemStack) -> Option<Tool> {
+    kit_mark(stack, Tool::from_id).flatten()
+}
+
+pub fn is_kit(stack: &ItemStack) -> bool {
+    kit_mark(stack, crate::staffmode::is_kit_mark).unwrap_or(false)
+}
+
+fn kit_mark<T>(stack: &ItemStack, read: impl FnOnce(&str) -> T) -> Option<T> {
     let components = stack.components()?;
     let Tag::Compound(data) = components.as_nbt().get(&"minecraft:custom_data".into())? else {
         return None;
     };
     match data.get(&MARK.into())? {
-        Tag::String(id) => Tool::from_id(&id.to_string_lossy()),
+        Tag::String(id) => Some(read(&id.to_string_lossy())),
         _ => None,
     }
 }
@@ -215,16 +223,13 @@ pub fn peek(host: &mut dyn ServerHost, viewer: u128, pos: [i32; 3], show: bool) 
         return false;
     }
     if show {
-        let mut shown: Vec<Option<ItemStack>> = (0..size)
+        let shown = (0..size)
             .map(|slot| {
                 let resource = items.resource(host, slot)?;
                 resource.to_stack(items.amount(host, slot))
             })
             .collect();
-        let rows = size.div_ceil(9);
-        shown.resize(rows * 9, None);
-        let title = Text::literal(state::plain("peek-title", &[]));
-        menu::open(host, viewer, rows as u8, title, shown);
+        menu::open_peek(host, viewer, shown, 1);
     }
     true
 }
@@ -238,15 +243,23 @@ fn enter(host: &mut dyn ServerHost, actor: &Actor, uuid: u128) {
     }) else {
         return;
     };
+    let vanish = vanish && perm::has(host, uuid, perm::VANISH);
     let mut bag = HostBag { host, uuid };
     if let Err(error) = modes.enter(uuid, &actor.name, vanish, &mut bag) {
         return actor.answer(host, "mode-failed", &[("error", &error)]);
     }
-    state::with(|s| s.in_mode.insert(uuid));
-    set_flight(host, uuid, true);
+    let original =
+        crate::observer::saved(uuid).or_else(|| crate::observer::Original::capture(host, uuid));
+    state::with(|s| {
+        s.in_mode.insert(uuid);
+        if let Some(original) = original {
+            s.before_kit.insert(uuid, original);
+        }
+    });
     if vanish {
         actions::set_vanish(host, actor, uuid, &actor.name, true);
     }
+    set_flight(host, uuid, true);
     actor.answer(host, "mode-on", &[]);
     let _ = record(actor, "staffmode-on", None, "");
 }
@@ -266,9 +279,17 @@ pub fn leave(host: &mut dyn ServerHost, actor: &Actor, uuid: u128, appear: bool)
     let saved = modes.leave(uuid, &mut HostBag { host, uuid });
     match saved {
         Ok(saved) => {
-            set_flight(host, uuid, false);
-            if appear && saved.vanished {
-                actions::set_vanish(host, actor, uuid, &actor.name, false);
+            let original = state::with(|s| s.before_kit.remove(&uuid)).flatten();
+            // The observer return checks for a safe landing while kit flight is still active.
+            let restored = appear
+                && saved.vanished
+                && actions::set_vanish(host, actor, uuid, &actor.name, false);
+            if !restored {
+                if let Some(original) = original {
+                    original.end_kit_flight(host, uuid);
+                } else {
+                    set_flight(host, uuid, false);
+                }
             }
             actor.answer(host, "mode-off", &[]);
             let _ = record(actor, "staffmode-off", None, "");
@@ -321,7 +342,9 @@ pub fn restore(host: &mut dyn ServerHost, uuid: u128) {
         }
         Ok(Joined::Restored) => {
             state::with(|s| s.restores.remove(&uuid));
-            set_flight(host, uuid, false);
+            if state::with(|s| s.vanished(uuid)) != Some(true) {
+                set_flight(host, uuid, false);
+            }
             tell(host, uuid, message("mode-restored", &[]));
             let _ = record(&actor, "staffmode-restore", None, "after a restart");
         }
@@ -560,8 +583,8 @@ mod tests {
     use mod_api::testing::FakeHost;
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, DimensionKey, EntityRef, Host, Identifier,
-        ItemKey, LevelRef, PlayerAbilities, PlayerDataRefusal, TextFormError, TransactionSeal,
-        WorldEpoch,
+        ItemKey, LevelRef, PlayerAbilities, PlayerDataRefusal, Text, TextFormError,
+        TransactionSeal, WorldEpoch,
     };
 
     #[test]
@@ -608,6 +631,11 @@ mod tests {
     struct RestoreHost {
         fake: FakeHost,
         uuid: u128,
+        mode: mod_api::GameMode,
+        position: [f64; 3],
+        hidden: bool,
+        blocked: bool,
+        chunk_loaded: bool,
         local: bool,
         fail_write: bool,
         slots: Vec<Option<ItemStack>>,
@@ -620,6 +648,11 @@ mod tests {
             Self {
                 fake: FakeHost::new(),
                 uuid,
+                mode: mod_api::GameMode::Adventure,
+                position: [0.5, 64.0, 0.5],
+                hidden: false,
+                blocked: false,
+                chunk_loaded: true,
                 local,
                 fail_write: false,
                 slots: vec![None; SLOTS],
@@ -663,7 +696,21 @@ mod tests {
             None
         }
     }
-    mod_api::impl_host_areas!(RestoreHost, except(items, living, players));
+    impl mod_api::prelude::BlockStatesHost for RestoreHost {
+        fn block_state_string(&self, state: mod_api::BlockState) -> Option<String> {
+            use mod_api::__private::parts_installation::block_key;
+            let air = mod_api::BlockStateRecord::new(block_key(1), 0);
+            Some(
+                if state == air.into() {
+                    "minecraft:air"
+                } else {
+                    "minecraft:stone"
+                }
+                .into(),
+            )
+        }
+    }
+    mod_api::impl_host_areas!(RestoreHost, except(items, living, players, block_states));
 
     impl ServerHost for RestoreHost {
         fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
@@ -674,6 +721,14 @@ mod tests {
         fn operator_level(&self, _uuid: u128) -> Option<u8> {
             Some(4)
         }
+        fn permission_query(
+            &mut self,
+            _: &mod_api::PermissionNode,
+            _: u128,
+            _: &[mod_api::PermissionContext],
+        ) -> Result<mod_api::PermissionValue, mod_api::PermissionError> {
+            Err(mod_api::PermissionError::NotInitialized)
+        }
     }
     impl ModStateServerHost for RestoreHost {
         fn transaction_open(&mut self) -> TransactionSeal {
@@ -683,7 +738,15 @@ mod tests {
             self.fake.transaction_close(seal, commit);
         }
     }
-    mod_api::impl_server_host_areas!(RestoreHost, except(mod_state, players));
+    impl mod_api::prelude::MenusServerHost for RestoreHost {
+        fn close_menu(&mut self, _: u128) {}
+    }
+    impl mod_api::prelude::ServicesServerHost for RestoreHost {
+        fn players(&self) -> &dyn mod_api::Players {
+            self.fake.players()
+        }
+    }
+    mod_api::impl_server_host_areas!(RestoreHost, except(mod_state, players, menus, services));
 
     impl Backend for RestoreHost {}
     impl KeysBackend for RestoreHost {
@@ -695,7 +758,49 @@ mod tests {
         }
     }
     impl PlayersClientBackend for RestoreHost {}
+    impl mod_api::prelude::EntitiesBackend for RestoreHost {
+        fn entity_max_air_supply(&self, _: EntityRef) -> Option<i32> {
+            None
+        }
+        fn entity_vehicle(&self, _: EntityRef) -> Option<EntityRef> {
+            None
+        }
+        fn entity_position(&self, _: EntityRef) -> Option<[f64; 3]> {
+            Some(self.position)
+        }
+    }
+    impl mod_api::prelude::EntitiesBackendMut for RestoreHost {
+        fn entity_clear_fire(&mut self, _: EntityRef) -> bool {
+            true
+        }
+        fn entity_teleport_to(&mut self, _: EntityRef, pos: [f64; 3], _: Option<[f32; 2]>) -> bool {
+            self.position = pos;
+            true
+        }
+    }
+    impl mod_api::prelude::LevelsBackend for RestoreHost {
+        fn level_has_collisions(&self, _: LevelRef, bounds: [f64; 6]) -> Option<bool> {
+            Some(self.blocked || bounds[1] < 64.0)
+        }
+        fn level_is_loaded(&self, _: LevelRef, _: [i32; 3]) -> bool {
+            self.local && self.chunk_loaded
+        }
+        fn level_block_state(&self, _: LevelRef, pos: [i32; 3]) -> Option<mod_api::BlockState> {
+            use mod_api::__private::parts_installation::block_key;
+            Some(mod_api::BlockStateRecord::new(block_key(u32::from(pos[1] >= 64)), 0).into())
+        }
+    }
+    impl mod_api::prelude::BlockStatesBackend for RestoreHost {}
     impl PlayersBackend for RestoreHost {
+        fn player_dimension(&self, _: PlayerRef) -> Option<Identifier> {
+            Identifier::parse("minecraft:overworld").ok()
+        }
+        fn player_container_menu(&self, _: PlayerRef) -> Option<mod_api::MenuRef> {
+            None
+        }
+        fn player_game_mode(&self, _: PlayerRef) -> Option<mod_api::GameMode> {
+            Some(self.mode)
+        }
         fn player_name(&self, _player: PlayerRef) -> Option<String> {
             Some("Staffer".into())
         }
@@ -721,13 +826,36 @@ mod tests {
             Some(false)
         }
         fn player_is_spectator(&self, _player: PlayerRef) -> Option<bool> {
-            Some(false)
+            Some(self.mode == mod_api::GameMode::Spectator)
         }
     }
-    mod_api::impl_backend_areas!(RestoreHost, except(keys, players));
+    mod_api::impl_backend_areas!(
+        RestoreHost,
+        except(keys, players, entities, levels, block_states)
+    );
 
     impl BackendMut for RestoreHost {}
     impl PlayersBackendMut for RestoreHost {
+        fn player_set_sleep_ignored(&mut self, _: PlayerRef, _: bool) -> bool {
+            true
+        }
+        fn player_action_bar(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
+            Ok(true)
+        }
+        fn player_hide_node(
+            &mut self,
+            _: PlayerRef,
+            node: Option<&mod_api::PermissionNode>,
+        ) -> bool {
+            self.hidden = node.is_some();
+            true
+        }
+        fn player_set_game_mode(&mut self, _: PlayerRef, mode: mod_api::GameMode) -> bool {
+            self.mode = mode;
+            self.abilities.flying = mode == mod_api::GameMode::Spectator;
+            self.abilities.may_fly = self.abilities.flying || mode == mod_api::GameMode::Creative;
+            true
+        }
         fn player_tell(&mut self, _player: PlayerRef, line: Text) -> Result<bool, TextFormError> {
             self.told.push(line);
             Ok(true)
@@ -752,7 +880,217 @@ mod tests {
             Ok(())
         }
     }
-    mod_api::impl_backend_mut_areas!(RestoreHost, except(players));
+    mod_api::impl_backend_mut_areas!(RestoreHost, except(players, entities));
+
+    #[test]
+    fn double_sneak_keeps_flight_mode_and_inventory() {
+        use mod_api::GameMode::Survival;
+        use mod_api::Hooks;
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let _serial = state::test_serial();
+        let dir = store::scratch("vanish-sneak");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        let mut host = RestoreHost::new(42, true);
+        host.mode = Survival;
+        let diamond = ItemStack::new(item_key(1), 8).unwrap();
+        host.slots[0] = Some(diamond.clone());
+        let actor = Actor::player(&host, 42);
+        let original = host.abilities;
+        let sneak = |host: &mut RestoreHost, tick, sneaking| {
+            state::with(|s| s.ticks = tick);
+            crate::Mod.player_toggle_sneak(
+                host,
+                &mut mod_api::PlayerToggleSneakEvent {
+                    player: 42,
+                    name: "Staffer",
+                    sneaking,
+                },
+            );
+        };
+        sneak(&mut host, 1, true);
+        sneak(&mut host, 2, false);
+        actions::vanish_command(&mut host, &actor, false);
+        assert!(host.hidden && host.abilities.may_fly && !crate::held(42));
+        assert_eq!(host.mode, Survival);
+        host.abilities.flying = true;
+        host.position[1] = 92.5;
+        sneak(&mut host, 3, true);
+        sneak(&mut host, 4, false);
+        sneak(&mut host, 5, true);
+        assert_eq!(host.mode, Survival);
+        assert!(host.hidden && host.abilities.flying && host.abilities.may_fly && !crate::held(42));
+        assert_eq!(host.position[1], 92.5);
+        assert_eq!(host.slots[0], Some(diamond));
+        actions::vanish_command(&mut host, &actor, false);
+        assert_eq!(host.position[1], 64.0);
+        assert_eq!(host.abilities, original);
+        assert!(!host.hidden);
+        state::set(None);
+    }
+
+    #[test]
+    fn manual_gamemode_changes_win_while_vanished_and_when_appearing() {
+        use mod_api::GameMode::{Adventure, Creative, Spectator};
+        use mod_api::Hooks;
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let _serial = state::test_serial();
+        let dir = store::scratch("vanish-manual-mode");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        let mut host = RestoreHost::new(42, true);
+        let actor = Actor::player(&host, 42);
+        let player = host.player_ref();
+        let change = |host: &mut RestoreHost, to, cause| {
+            let from = host.mode;
+            assert!(player.set_game_mode(host, to));
+            crate::Mod.player_game_mode_cause(
+                host,
+                &mut mod_api::PlayerGameModeCauseEvent {
+                    player: 42,
+                    name: "Staffer",
+                    from,
+                    to,
+                    cause,
+                },
+            );
+            crate::observer::maintain(host, player);
+            assert_eq!(host.mode, to);
+            assert!(host.hidden && host.abilities.may_fly);
+            assert_eq!(crate::held(42), to == Spectator);
+        };
+        actions::vanish_command(&mut host, &actor, false);
+        change(&mut host, Spectator, "command");
+        change(&mut host, Adventure, "switcher");
+        crate::observer::switch(&mut host, &actor, false);
+        assert_eq!(host.mode, Spectator);
+        change(&mut host, Creative, "switcher");
+        actions::vanish_command(&mut host, &actor, false);
+        assert_eq!(host.mode, Creative);
+        assert!(!host.hidden && host.abilities.may_fly);
+        state::set(None);
+    }
+
+    #[test]
+    fn vanish_rejoins_in_normal_mode_unless_the_observer_is_trapped() {
+        use mod_api::GameMode::{Adventure, Spectator};
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let _serial = state::test_serial();
+        let dir = store::scratch("observer");
+        let load = || {
+            state::set(Some(state::State::open(
+                &dir,
+                None,
+                Default::default(),
+                Default::default(),
+            )))
+        };
+        load();
+        let mut host = RestoreHost::new(42, true);
+        host.abilities.may_fly = true;
+        host.abilities.fly_speed = 0.08;
+        let original = host.abilities;
+        let actor = Actor::player(&host, 42);
+        actions::vanish_command(&mut host, &actor, false);
+        assert_eq!(host.mode, Adventure);
+        assert!(host.hidden && host.abilities.may_fly);
+        crate::observer::switch(&mut host, &actor, false);
+        assert!(host.hidden && host.abilities.flying);
+        assert_eq!(host.mode, Spectator);
+        load();
+        state::with(|s| s.returning_on_join.insert(42));
+        host.blocked = true;
+        let player = host.player_ref();
+        crate::observer::maintain(&mut host, player);
+        assert_eq!(host.mode, Spectator);
+        actions::vanish_command(&mut host, &actor, false);
+        assert!(host.hidden);
+        assert_eq!(host.mode, Spectator);
+        host.blocked = false;
+        host.position[1] = 62.0;
+        crate::observer::switch(&mut host, &actor, true);
+        assert!(host.hidden);
+        assert_eq!(host.position, [0.5, 64.0, 0.5]);
+        assert_eq!(host.mode, Adventure);
+        assert!(host.abilities.flying && host.abilities.may_fly);
+        crate::observer::switch(&mut host, &actor, false);
+        load();
+        state::with(|s| s.returning_on_join.insert(42));
+        host.chunk_loaded = false;
+        crate::observer::maintain(&mut host, player);
+        assert_eq!(host.mode, Spectator);
+        host.chunk_loaded = true;
+        crate::observer::maintain(&mut host, player);
+        assert_eq!(host.mode, Adventure);
+        actions::vanish_command(&mut host, &actor, false);
+        assert!(!host.hidden);
+        assert_eq!(host.mode, Adventure);
+        assert_eq!(host.abilities, original);
+        state::set(None);
+    }
+
+    #[test]
+    fn staff_kit_flight_ends_with_the_kit_after_switching_between_modes() {
+        use mod_api::GameMode::{Adventure, Spectator};
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let _serial = state::test_serial();
+        let dir = store::scratch("observer-kit");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        let mut host = RestoreHost::new(42, true);
+        let actor = Actor::player(&host, 42);
+        let original = host.abilities;
+        toggle(&mut host, &actor);
+        assert_eq!(host.mode, Adventure);
+        assert!(host.hidden && host.abilities.may_fly);
+        assert!(host.slots[4].is_none());
+        crate::observer::switch(&mut host, &actor, false);
+        assert_eq!(host.mode, Spectator);
+        toggle(&mut host, &actor);
+        assert_eq!(host.mode, Adventure);
+        assert!(!host.hidden);
+        assert_eq!(host.abilities, original);
+
+        // Closing the kit while flying in Interact must land before revoking flight.
+        let leave_in_flight = |host: &mut RestoreHost, height| {
+            toggle(host, &actor);
+            crate::observer::switch(host, &actor, true);
+            host.abilities.flying = true;
+            host.position[1] = height;
+            toggle(host, &actor);
+        };
+        leave_in_flight(&mut host, 76.0);
+        assert_eq!(host.position[1], 64.0);
+        assert_eq!(host.mode, Adventure);
+        assert!(!host.hidden);
+        assert_eq!(host.abilities, original);
+
+        leave_in_flight(&mut host, 130.0);
+        assert!(host.hidden && host.abilities.flying);
+        assert_eq!(host.mode, Adventure);
+
+        // This time the kit inherits a vanish and must keep it after landing.
+        host.position[1] = 64.0;
+        leave_in_flight(&mut host, 76.0);
+        assert!(host.hidden && host.abilities.flying);
+        assert_eq!(host.mode, Adventure);
+        actions::vanish_command(&mut host, &actor, false);
+        assert_eq!(host.position[1], 64.0);
+        assert_eq!(host.abilities, original);
+        state::set(None);
+    }
 
     #[test]
     fn restore_stays_queued_on_far_or_failed_attempt_until_local_restore_succeeds() {

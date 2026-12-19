@@ -26,6 +26,7 @@ mod messages;
 mod migrate;
 mod modes;
 mod nbt_codec;
+mod observer;
 mod perm;
 mod reports;
 mod staffmode;
@@ -57,9 +58,9 @@ fn cancel(canceled: bool) -> Flow {
     }
 }
 
-/// Frozen, or in staff mode: their hands are off the world.
+/// Observers and frozen players have their hands off the world. The staff kit stays locked.
 fn held(uuid: u128) -> bool {
-    state::with(|s| s.frozen(uuid) || s.in_mode.contains(&uuid)) == Some(true)
+    state::with(|s| s.frozen(uuid) || s.in_mode.contains(&uuid) || s.observing(uuid)) == Some(true)
 }
 
 /// Frozen, in staff mode, or vanished: never pick up dropped items or XP orbs.
@@ -359,6 +360,7 @@ impl Hooks for Mod {
                 modes::restore(host, uuid);
             }
             if vanished {
+                observer::maintain(host, player);
                 let entity = player.entity();
                 if entity.fire_ticks(host).is_some_and(|t| t > 0) {
                     entity.clear_fire(host);
@@ -514,6 +516,7 @@ impl Hooks for Mod {
                     if let Some(vanished) = todo {
                         actions::drop_lost_powers(host, uuid);
                         if vanished {
+                            observer::maintain(host, player);
                             let entity = player.entity();
                             if entity.fire_ticks(host).is_some_and(|t| t > 0) {
                                 entity.clear_fire(host);
@@ -527,20 +530,31 @@ impl Hooks for Mod {
                         }
                     }
                 }
-                let key = state::with(|s| {
-                    if s.frozen(uuid) {
-                        Some("frozen-bar")
-                    } else if s.vanished(uuid) {
-                        Some("vanish-subtitle")
-                    } else {
-                        None
-                    }
-                })
-                .flatten();
-                if let Some(key) = key {
-                    let _ = player.action_bar(host, message(key, &[]));
-                }
+                observer::show_hint(host, player);
             }
+        }
+    }
+
+    fn player_game_mode_cause(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerGameModeCauseEvent<'_>,
+    ) {
+        if matches!(event.cause, "command" | "switcher") {
+            observer::manual_change(host, event.player);
+        }
+    }
+
+    fn player_spawn_location(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerSpawnLocationEvent<'_>,
+    ) {
+        // Restore visibility before the join announcement and first Tab packet.
+        if state::with(|s| s.vanished(event.player)) == Some(true)
+            && let Some(player) = host.player(event.player)
+        {
+            player.hide_node(host, Some(&perm::node(perm::VANISH_SEE)));
         }
     }
 
@@ -558,6 +572,10 @@ impl Hooks for Mod {
             s.entities.retain(|_, u| *u != uuid);
             s.entities.insert(entity, uuid);
             s.online_names.insert(uuid, name.to_owned());
+            s.reset_observer(uuid);
+            if s.vanished(uuid) {
+                s.returning_on_join.insert(uuid);
+            }
             s.xray.set_name(uuid, name);
             (s.vanished(uuid), s.frozen(uuid))
         }) else {
@@ -568,6 +586,10 @@ impl Hooks for Mod {
         }
         actions::drop_lost_powers(host, uuid);
         modes::restore(host, uuid);
+        if vanished && state::with(|s| s.vanished(uuid)) == Some(true) {
+            observer::maintain(host, player);
+            observer::show_hint(host, player);
+        }
         if frozen {
             actions::hold(host, uuid);
             tell(host, uuid, message("frozen-you", &[]));
@@ -637,15 +659,17 @@ impl Hooks for Mod {
             s.entities.retain(|_, u| *u != uuid);
             s.online_names.remove(&uuid);
             s.in_mode.remove(&uuid);
-            s.restores.remove(&uuid);
-            s.restock_due.remove(&uuid);
-            s.player_second.remove(&uuid);
-            s.kit_used.remove(&uuid);
+            s.reset_observer(uuid);
+            s.before_kit.remove(&uuid);
             s.teleport_visits.remove(&uuid);
             for visits in s.teleport_visits.values_mut() {
                 visits.remove(&uuid);
             }
-            s.report_menus.remove(&uuid);
+            s.restores.remove(&uuid);
+            s.restock_due.remove(&uuid);
+            s.player_second.remove(&uuid);
+            s.kit_used.remove(&uuid);
+            s.menus.remove(&uuid);
             s.anchors.remove(&uuid);
         });
     }
@@ -678,6 +702,10 @@ impl Hooks for Mod {
         }
         if vanished {
             actions::apply_vanish(host, uuid, true);
+            if let Some(player) = host.player(uuid) {
+                observer::maintain(host, player);
+                observer::show_hint(host, player);
+            }
         }
         // A frozen player who died is held where they respawned.
         actions::anchor(host, uuid);
@@ -970,7 +998,7 @@ impl Hooks for Mod {
         // a container without opening it: its lid and sound would tell everyone.
         let looks =
             !frozen && modes::peek(host, uuid, event.click.pos, event.click.hand == Hand::Main);
-        if frozen || looks {
+        if frozen || looks || state::with(|s| s.observing(uuid)) == Some(true) {
             *event.cancellation_result = InteractionResult::Fail;
             return Flow::Cancel;
         }
@@ -1205,7 +1233,7 @@ impl Hooks for Mod {
         let kit = event
             .item
             .stack(host)
-            .is_some_and(|stack| modes::tool_of(&stack).is_some());
+            .is_some_and(|stack| modes::is_kit(&stack));
         if !kit {
             return Flow::Continue;
         }
@@ -1222,7 +1250,7 @@ impl Hooks for Mod {
         if let Some(uuid) = event.player
             && state::with(|s| s.in_mode.contains(&uuid)) == Some(true)
         {
-            event.drops.retain(|d| modes::tool_of(&d.stack).is_none());
+            event.drops.retain(|d| !modes::is_kit(&d.stack));
             modes::died(uuid);
         }
         Flow::Continue
@@ -1513,7 +1541,11 @@ mod tests {
 
         // Vanish player 10 (not in staff mode and not frozen) and track both players' entities.
         state::with(|s| {
-            s.vanish.as_mut().unwrap().set(10, "rdbt", true).unwrap();
+            s.vanish
+                .as_mut()
+                .unwrap()
+                .set(10, "rdbt", Some(observer::Original::survival()))
+                .unwrap();
             s.entities.insert(100, 10);
             s.entities.insert(101, 11);
         });
@@ -1551,7 +1583,7 @@ mod tests {
 
         // Unvanishing restores normal damage.
         state::with(|s| {
-            s.vanish.as_mut().unwrap().set(10, "rdbt", false).unwrap();
+            s.vanish.as_mut().unwrap().set(10, "rdbt", None).unwrap();
         });
         assert!(!invulnerable_to(200, "minecraft:on_fire"));
         state::set(None);
@@ -1565,7 +1597,11 @@ mod tests {
         start(&dir);
 
         state::with(|s| {
-            s.vanish.as_mut().unwrap().set(10, "rdbt", true).unwrap();
+            s.vanish
+                .as_mut()
+                .unwrap()
+                .set(10, "rdbt", Some(observer::Original::survival()))
+                .unwrap();
         });
         assert!(state::with(|s| !s.in_mode.contains(&10) && !s.frozen(10)).unwrap());
 
@@ -1611,7 +1647,7 @@ mod tests {
 
         // Unvanishing restores item and XP pickup.
         state::with(|s| {
-            s.vanish.as_mut().unwrap().set(10, "rdbt", false).unwrap();
+            s.vanish.as_mut().unwrap().set(10, "rdbt", None).unwrap();
         });
         let mut restored_can_pickup = TriState::Default;
         let mut restored_pickup = mod_api::ItemPickedUpEvent {
@@ -1644,7 +1680,11 @@ mod tests {
         start(&dir);
 
         state::with(|s| {
-            s.vanish.as_mut().unwrap().set(10, "rdbt", true).unwrap();
+            s.vanish
+                .as_mut()
+                .unwrap()
+                .set(10, "rdbt", Some(observer::Original::survival()))
+                .unwrap();
             s.entities.insert(100, 10);
             s.entities.insert(101, 11);
         });

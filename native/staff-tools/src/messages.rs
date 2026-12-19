@@ -42,14 +42,22 @@ const DEFAULTS: &[(&str, &str)] = &[
         "&cYou can't act on {player}: their rank isn't below yours.",
     ),
     // Vanish.
-    (
-        "vanish-on",
-        "&bYou vanished: other players can't see you, in the Tab list or the world; staff still can.",
-    ),
+    ("vanish-on", "&bVanished. &7Only staff can see you."),
     ("vanish-off", "&bYou are visible again."),
     ("vanish-staff-on", "&7[Staff] {player} vanished."),
     ("vanish-staff-off", "&7[Staff] {player} is visible again."),
-    ("vanish-subtitle", "&bVanished: only staff see you"),
+    ("observer-hint", "&bVanished &7· Spectator"),
+    ("vanish-hint", "&bVanished"),
+    ("observer-required", "&7Use /vanish first."),
+    (
+        "observer-unsafe",
+        "&eFly to open space above solid ground and try again.",
+    ),
+    ("observer-failed", "&cCouldn't switch modes. Try again."),
+    (
+        "observer-spectator",
+        "&7Use your game mode controls to leave spectator mode.",
+    ),
     ("vanish-list", "&7Vanished: &f{players}"),
     ("vanish-none", "&7Nobody is vanished."),
     (
@@ -69,7 +77,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("invsee-nothing-moved", "&cNothing moved: {error}."),
     ("invsee-title", "{player}'s inventory"),
     ("endersee-title", "{player}'s ender chest"),
-    ("invsee-close", "&cClose"),
+    ("invsee-close", "&fBack to Game"),
     ("invsee-offhand", "&7Off hand →"),
     (
         "invsee-info-online",
@@ -200,9 +208,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("reports-menu-time", "&7{time} UTC"),
     ("reports-menu-reason", "&f{reason}"),
     ("reports-menu-at", "&8{at}"),
-    ("menu-previous", "&fPrevious page"),
-    ("menu-next", "&fNext page"),
-    ("menu-close", "&cClose"),
+    ("menu-previous", "&fPrevious page · {page}"),
+    ("menu-next", "&fNext page · {page}"),
+    ("menu-close", "&fBack to Game"),
     // Last positions.
     (
         "lastpos-online",

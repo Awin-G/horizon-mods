@@ -201,7 +201,7 @@ fn cells(host: &dyn ServerHost, viewer: u128) -> Vec<Option<ItemStack>> {
                 "invsee-offhand",
                 &[],
             ),
-            Cell::Close => menu::keyed(host, "minecraft:barrier", "invsee-close", &[]),
+            Cell::Close => menu::keyed(host, "minecraft:arrow", "invsee-close", &[]),
             Cell::Info { name, online, busy } => {
                 let (key, error) = match &busy {
                     Some(error) => ("invsee-info-busy", error.as_str()),
@@ -1356,6 +1356,8 @@ mod tests {
             match id.to_string().as_str() {
                 "minecraft:diamond" => Some(item_key(1)),
                 "minecraft:emerald" => Some(item_key(2)),
+                "minecraft:arrow" => Some(item_key(4)),
+                "minecraft:spectral_arrow" => Some(item_key(5)),
                 _ => Some(item_key(3)),
             }
         }
@@ -1544,6 +1546,48 @@ mod tests {
         }
     }
     mod_api::impl_backend_mut_areas!(RegionInvseeHost, except(players));
+
+    #[test]
+    fn silent_preview_keeps_all_slots_and_wraps_without_reusing_old_clicks() {
+        let _serial = state::test_serial();
+        let dir = crate::store::scratch("staff-tools-peek");
+        state::set(Some(state::State::open(
+            &dir,
+            None,
+            Default::default(),
+            Default::default(),
+        )));
+        state::with(|s| s.in_mode.insert(1));
+        let mut host = RegionInvseeHost::new();
+        host.add(1, "Mod", true);
+        let snapshot = (1..=54).map(|n| ItemStack::new(item_key(1), n)).collect();
+        menu::open_peek(&mut host, 1, snapshot, 1);
+        let (first, items) = host.players[&1].open_window.clone().unwrap();
+        assert_eq!(items[44].as_ref().unwrap().count(), 45);
+        assert_eq!(items[45].as_ref().unwrap().item(), item_key(4));
+        for slot in [47, 51] {
+            assert_eq!(items[slot].as_ref().unwrap().item(), item_key(5));
+        }
+        menu::clicked(&mut host, 1, first, 47);
+        let (last, items) = host.players[&1].open_window.clone().unwrap();
+        assert_eq!(items[0].as_ref().unwrap().count(), 46);
+        assert_eq!(items[8].as_ref().unwrap().count(), 54);
+        menu::clicked(&mut host, 1, first, 45);
+        menu::clicked(&mut host, 1, last, 51);
+        let (window, items) = host.players[&1].open_window.clone().unwrap();
+        assert_eq!(items[0].as_ref().unwrap().count(), 1);
+        menu::clicked(&mut host, 1, window, 45);
+        assert!(host.players[&1].open_window.is_none());
+
+        menu::open_peek(&mut host, 1, vec![None; 27].into(), 1);
+        let (window, items) = host.players[&1].open_window.clone().unwrap();
+        assert_eq!(items[27].as_ref().unwrap().item(), item_key(4));
+        assert!(items[29].is_none() && items[33].is_none());
+        menu::clicked(&mut host, 1, window, 33);
+        assert_eq!(host.players[&1].open_window.as_ref().unwrap().0, window);
+        state::set(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cross_region_invsee_opens_takes_puts_and_refunds_without_loss_or_dupe() {
