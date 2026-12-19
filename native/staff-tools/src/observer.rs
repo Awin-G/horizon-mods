@@ -66,8 +66,8 @@ pub fn saved(uuid: u128) -> Option<Original> {
 
 /// Never record the kit's temporary flight grant as a permanent ability.
 pub fn before_vanish(host: &dyn ServerHost, uuid: u128) -> Option<Original> {
-    state::with(|s| s.before_kit.get(&uuid).copied())
-        .flatten()
+    saved(uuid)
+        .or_else(|| state::with(|s| s.before_kit.get(&uuid).copied()).flatten())
         .or_else(|| Original::capture(host, uuid))
 }
 
@@ -100,6 +100,8 @@ pub fn manual_change(host: &mut dyn ServerHost, uuid: u128) {
             {
                 eprintln!("[staff-tools] saving manual game mode: {error}");
             }
+        } else if let Ok(vanish) = &mut s.vanish {
+            vanish.finish_return(uuid);
         }
         (vanished, kit)
     }) else {
@@ -142,7 +144,9 @@ pub fn maintain(host: &mut dyn ServerHost, player: PlayerRef) {
             if !level.is_loaded(host, at.map(|v| v.floor() as i32)) {
                 return;
             }
-            let _ = return_to_normal(host, uuid, original);
+            if return_to_normal(host, uuid, original).is_err() {
+                return;
+            }
         }
         state::with(|s| s.returning_on_join.remove(&uuid));
     } else {

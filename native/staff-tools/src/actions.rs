@@ -83,6 +83,17 @@ pub fn set_vanish(
         observer::maintain(host, player);
         observer::show_hint(host, player);
     }
+    announce_vanish(host, actor, uuid, name, vanished);
+    true
+}
+
+fn announce_vanish(
+    host: &mut dyn ServerHost,
+    actor: &Actor,
+    uuid: u128,
+    name: &str,
+    vanished: bool,
+) {
     let (own, staff, action) = if vanished {
         ("vanish-on", "vanish-staff-on", "vanish")
     } else {
@@ -91,7 +102,6 @@ pub fn set_vanish(
     tell(host, uuid, message(own, &[]));
     notify(host, perm::VANISH, Some(uuid), staff, &[("player", name)]);
     let _ = record(actor, action, None, "");
-    true
 }
 
 pub fn vanish_command(host: &mut dyn ServerHost, actor: &Actor, list: bool) {
@@ -135,7 +145,24 @@ pub fn drop_lost_powers(host: &mut dyn ServerHost, uuid: u128) {
             actor.name,
             perm::VANISH
         );
-        set_vanish(host, &actor, uuid, &actor.name, false);
+        state::with(|s| {
+            s.reset_observer(uuid);
+            if let Ok(vanish) = &mut s.vanish {
+                vanish.revoke(uuid);
+            }
+        });
+        apply_vanish(host, uuid, false);
+        announce_vanish(host, &actor, uuid, &actor.name, false);
+    } else if vanished {
+        return;
+    }
+    // Visible players can still need a safe landing after permission loss.
+    if observer::saved(uuid).is_some() && observer::restore(host, uuid).is_ok() {
+        state::with(|s| {
+            if let Ok(vanish) = &mut s.vanish {
+                vanish.finish_return(uuid);
+            }
+        });
     }
 }
 

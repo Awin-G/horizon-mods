@@ -349,17 +349,17 @@ impl Hooks for Mod {
                     return None;
                 }
                 s.player_second.insert(uuid, epoch);
-                Some((s.restores.contains(&uuid), s.vanished(uuid)))
+                Some(s.restores.contains(&uuid))
             })
             .flatten();
-            let Some((needs_restore, vanished)) = todo else {
+            let Some(needs_restore) = todo else {
                 continue;
             };
             actions::drop_lost_powers(host, uuid);
             if needs_restore {
                 modes::restore(host, uuid);
             }
-            if vanished {
+            if state::with(|s| s.vanished(uuid)) == Some(true) {
                 observer::maintain(host, player);
                 let entity = player.entity();
                 if entity.fire_ticks(host).is_some_and(|t| t > 0) {
@@ -505,17 +505,10 @@ impl Hooks for Mod {
         for uuid in online {
             if let Some(player) = host.player(uuid) {
                 if state::is_local_player(host, player) {
-                    let todo = state::with(|s| {
-                        if s.player_second.get(&uuid) == Some(&epoch) {
-                            return None;
-                        }
-                        s.player_second.insert(uuid, epoch);
-                        Some(s.vanished(uuid))
-                    })
-                    .flatten();
-                    if let Some(vanished) = todo {
+                    let due = state::with(|s| s.player_second.insert(uuid, epoch) != Some(epoch));
+                    if due == Some(true) {
                         actions::drop_lost_powers(host, uuid);
-                        if vanished {
+                        if state::with(|s| s.vanished(uuid)) == Some(true) {
                             observer::maintain(host, player);
                             let entity = player.entity();
                             if entity.fire_ticks(host).is_some_and(|t| t > 0) {

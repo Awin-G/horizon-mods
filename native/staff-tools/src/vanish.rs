@@ -60,6 +60,27 @@ impl Vanish {
         store::write_json(&self.path, &self.data)
     }
 
+    /// Revocation takes effect in memory even if the disk is unavailable. An
+    /// original without membership is a pending safe return, including after restart.
+    pub fn revoke(&mut self, uuid: u128) {
+        self.data.vanished.remove(&store::uuid_string(uuid));
+        if let Err(error) = store::write_json(&self.path, &self.data) {
+            eprintln!("[staff-tools] revoking vanish: {error}");
+        }
+    }
+
+    pub fn finish_return(&mut self, uuid: u128) {
+        if self
+            .data
+            .original
+            .remove(&store::uuid_string(uuid))
+            .is_some()
+            && let Err(error) = store::write_json(&self.path, &self.data)
+        {
+            eprintln!("[staff-tools] clearing saved mode: {error}");
+        }
+    }
+
     /// Commit the visibility and return mode in the same atomic write.
     pub fn set(
         &mut self,

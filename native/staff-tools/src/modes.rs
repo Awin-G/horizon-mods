@@ -634,6 +634,7 @@ mod tests {
         mode: mod_api::GameMode,
         position: [f64; 3],
         hidden: bool,
+        operator: bool,
         blocked: bool,
         chunk_loaded: bool,
         local: bool,
@@ -651,6 +652,7 @@ mod tests {
                 mode: mod_api::GameMode::Adventure,
                 position: [0.5, 64.0, 0.5],
                 hidden: false,
+                operator: true,
                 blocked: false,
                 chunk_loaded: true,
                 local,
@@ -719,7 +721,7 @@ mod tests {
     }
     impl PlayersServerHost for RestoreHost {
         fn operator_level(&self, _uuid: u128) -> Option<u8> {
-            Some(4)
+            Some(if self.operator { 4 } else { 0 })
         }
         fn permission_query(
             &mut self,
@@ -980,6 +982,49 @@ mod tests {
     }
 
     #[test]
+    fn losing_vanish_reveals_a_trapped_observer_and_retries_the_landing_after_restart() {
+        use mod_api::GameMode::{Adventure, Spectator};
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let _serial = state::test_serial();
+        let dir = store::scratch("observer-revoked");
+        let load = || {
+            state::set(Some(state::State::open(
+                &dir,
+                None,
+                Default::default(),
+                Default::default(),
+            )))
+        };
+        load();
+        let mut host = RestoreHost::new(42, true);
+        let original = host.abilities;
+        let actor = Actor::player(&host, 42);
+        actions::vanish_command(&mut host, &actor, false);
+        let player = host.player_ref();
+        assert!(player.set_game_mode(&mut host, Spectator));
+        crate::observer::maintain(&mut host, player);
+        assert!(host.hidden && crate::held(42));
+
+        host.operator = false;
+        host.blocked = true;
+        host.position[1] = 62.0;
+        actions::drop_lost_powers(&mut host, 42);
+        assert!(!host.hidden && !crate::held(42));
+        assert_eq!(state::with(|s| s.vanished(42)), Some(false));
+        assert_eq!(host.mode, Spectator);
+
+        load();
+        assert_eq!(state::with(|s| s.vanished(42)), Some(false));
+        host.blocked = false;
+        actions::drop_lost_powers(&mut host, 42);
+        assert_eq!(host.position, [0.5, 64.0, 0.5]);
+        assert_eq!(host.mode, Adventure);
+        assert_eq!(host.abilities, original);
+        assert!(!host.hidden);
+        state::set(None);
+    }
+
+    #[test]
     fn vanish_rejoins_in_normal_mode_unless_the_observer_is_trapped() {
         use mod_api::GameMode::{Adventure, Spectator};
         let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
@@ -1016,7 +1061,6 @@ mod tests {
         assert_eq!(host.mode, Spectator);
         host.blocked = false;
         host.position[1] = 62.0;
-        state::with(|s| s.returning_on_join.insert(42));
         crate::observer::maintain(&mut host, player);
         assert!(host.hidden);
         assert_eq!(host.position, [0.5, 64.0, 0.5]);
