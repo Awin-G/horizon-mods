@@ -81,7 +81,7 @@ pub fn inspect<'a>(
     // Prefer the existing CUSUM targets, otherwise use the nearest discovery.
     // Resolve ties and priority before checking whether the player chose it.
     let mut fallback = None;
-    'depths: for depth in 2..=RANGE {
+    for depth in 2..=RANGE {
         'height: for dy in [0, -1, 1] {
             let mut found = None;
             for (i, dir) in DIRECTIONS.into_iter().enumerate() {
@@ -100,34 +100,40 @@ pub fn inspect<'a>(
                     continue 'height;
                 }
             }
-            if let Some((ore, target, dir)) = found {
-                if matches!(ore, Ore::Diamond | Ore::Debris) {
-                    fallback = Some((ore, target, dir));
-                    break 'depths;
-                }
-                fallback.get_or_insert((ore, target, dir));
+            let Some((ore, target, dir)) = found else {
+                continue;
+            };
+            let preferred = matches!(ore, Ore::Diamond | Ore::Debris);
+            if !preferred && fallback.is_some() {
+                continue;
             }
+            let Some(vein) = sealed(dim, target, ore, &read)? else {
+                continue;
+            };
+            let choice = Choice {
+                ore,
+                chosen: offset(pivot, dir, 1) == wall,
+                arms: count,
+                side,
+                vein,
+            };
+            if preferred {
+                return Some(choice);
+            }
+            fallback = Some(choice);
         }
     }
-    let (ore, target, dir) = fallback?;
-    let vein = sealed(dim, target, ore, &read)?;
-    Some(Choice {
-        ore,
-        chosen: offset(pivot, dir, 1) == wall,
-        arms: count,
-        side,
-        vein,
-    })
+    fallback
 }
 
 // Require the entire connected seam to be surrounded, including diagonals.
-// Unknown neighbors and oversized seams are inconclusive on either side.
+// Missing terrain aborts the comparison. Exposed or oversized seams are ineligible.
 fn sealed<'a>(
     dim: Dimension,
     target: Block,
     ore: Ore,
     read: &impl Fn(Block) -> Option<&'a str>,
-) -> Option<Vec<Block>> {
+) -> Option<Option<Vec<Block>>> {
     let mut vein = vec![target];
     let mut cursor = 0;
     while cursor < vein.len() {
@@ -139,11 +145,11 @@ fn sealed<'a>(
                     let p = [a, b, c];
                     let id = read(p)?;
                     if !xray::is_solid_opaque_terrain(id) {
-                        return None;
+                        return Some(None);
                     }
                     if Ore::parse(dim, id) == Some(ore) && !vein.contains(&p) {
                         if vein.len() == MAX_VEIN {
-                            return None;
+                            return Some(None);
                         }
                         vein.push(p);
                     }
@@ -151,5 +157,5 @@ fn sealed<'a>(
             }
         }
     }
-    Some(vein)
+    Some(Some(vein))
 }

@@ -21,6 +21,18 @@ fn inspect(cells: &[(Block, &'static str)]) -> Option<probe::Choice> {
 }
 
 #[test]
+fn an_exposed_diamond_does_not_displace_a_sealed_coal_comparison() {
+    let choice = inspect(&[
+        ([2, 0, 0], "minecraft:coal_ore"),
+        ([-5, 0, 0], DIAMOND),
+        ([-5, 1, 1], AIR),
+    ])
+    .unwrap();
+    assert_eq!(choice.ore, Ore::Coal);
+    assert!(choice.chosen);
+}
+
+#[test]
 fn the_same_vein_counts_against_the_miner_when_behind_another_wall() {
     for target in [[4, 1, 0], [-4, 1, 0], [0, 1, 4], [0, 1, -4]] {
         let c = inspect(&[(target, DIAMOND)]).unwrap();

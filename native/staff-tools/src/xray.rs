@@ -506,6 +506,7 @@ impl XrayState {
 
         let previous = score.last_vein.as_ref().map(|vein| vein.position);
         let mut newly_buried = false;
+        let mut separate = false;
         let mut alert_pos = broken_pos;
         for (vein, exposed) in veins {
             let mut any_fresh = false;
@@ -537,6 +538,13 @@ impl XrayState {
             } else {
                 newly_buried = true;
                 alert_pos = vein[0];
+                separate |= previous.is_none_or(|last| {
+                    last.into_iter()
+                        .zip(alert_pos)
+                        .map(|(a, b)| (f64::from(a) - f64::from(b)).powi(2))
+                        .sum::<f64>()
+                        > 4.0_f64.powi(2)
+                });
                 score.buried_veins = score.buried_veins.saturating_add(1);
                 score.cusum = (score.cusum + d_vein).max(0.0);
                 score.max_cusum = score.max_cusum.max(score.cusum);
@@ -551,14 +559,6 @@ impl XrayState {
         if let Some(faces) = sealed_faces {
             // One success per break. Adjacent pockets can belong to a single
             // deposit even when their ore blocks are disconnected.
-            let separate = newly_buried
-                && previous.is_none_or(|last| {
-                    last.into_iter()
-                        .zip(alert_pos)
-                        .map(|(a, b)| (f64::from(a) - f64::from(b)).powi(2))
-                        .sum::<f64>()
-                        > 4.0_f64.powi(2)
-                });
             score.pattern.observe(dim, broken_pos[1], faces, separate);
         }
         if !newly_buried {
@@ -782,6 +782,31 @@ mod tests {
         assert_eq!(rec.overworld.cusum, 0.0);
         assert_eq!(rec.nether.buried_veins, 1);
         assert!(rec.nether.cusum > 3.1 && rec.nether.cusum < 3.3);
+    }
+
+    #[test]
+    fn one_separate_vein_suffices_even_when_a_nearby_vein_is_last() {
+        let mut state = XrayState::default();
+        for (x, veins) in [
+            (-1, vec![(vein(0), false)]),
+            (4, vec![(vein(5), false), (vein(3), false)]),
+        ] {
+            state.rock_break(
+                1,
+                Dimension::Overworld,
+                RockBreak {
+                    position: [x, -50, 0],
+                    at: 1,
+                    veins: &veins,
+                    sealed_faces: (x == 4).then_some(4),
+                },
+                DEFAULT_THRESHOLDS,
+            );
+        }
+        let score = &state.record(1).unwrap().overworld;
+        assert_eq!(score.pattern.rocks, 1);
+        assert!(score.pattern.peak_bits > 0.);
+        assert_eq!(score.last_vein.as_ref().unwrap().position, [3, -50, 0]);
     }
 
     #[test]

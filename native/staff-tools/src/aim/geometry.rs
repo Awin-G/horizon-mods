@@ -34,12 +34,19 @@ pub struct Window {
 }
 
 /// A fixed heading or a momentary glance cannot establish changing bearings to a point.
-pub fn tracking(poses: &VecDeque<Pose>, target: Block) -> Option<Window> {
+pub fn tracking(
+    poses: &VecDeque<Pose>,
+    target: Block,
+    used_through: Option<u64>,
+) -> Option<Window> {
     let goal = center(target);
     let mut run = 0;
     let mut errors = [0.; WINDOW];
     let mut bearings = [[0.; 3]; WINDOW];
     for (i, pose) in poses.iter().enumerate() {
+        if used_through.is_some_and(|tick| pose.tick <= tick) {
+            continue;
+        }
         let distance = distance_sq(goal, pose.eye).sqrt();
         if !(6.0..=20.0).contains(&distance) {
             run = 0;
@@ -140,6 +147,38 @@ fn hidden(
     Some(false)
 }
 
+// Walk grid crossings in distance order, advancing tied axes together so
+// a ray touching only a corner does not enter either neighboring cell.
+fn first_surface(
+    pose: &Pose,
+    read: &mut impl FnMut(Block) -> Option<Cell>,
+) -> Option<Option<Point>> {
+    let mut block = pose.eye.map(|x| x.floor() as i32);
+    let step = pose.look.map(|v| if v < 0. { -1 } else { 1 });
+    let mut distance = 0.;
+    while distance <= 21. {
+        if read(block)? == Cell::Solid {
+            return Some(Some(std::array::from_fn(|i| {
+                pose.eye[i] + distance * pose.look[i]
+            })));
+        }
+        let crossing: Point = std::array::from_fn(|i| {
+            if pose.look[i] == 0. {
+                return f64::INFINITY;
+            }
+            let boundary = block[i] + step[i].max(0);
+            (f64::from(boundary) - pose.eye[i]) / pose.look[i]
+        });
+        distance = crossing.into_iter().fold(f64::INFINITY, f64::min);
+        for i in 0..3 {
+            if crossing[i] == distance {
+                block[i] += step[i];
+            }
+        }
+    }
+    Some(None)
+}
+
 /// A real point on the visible cave wall can line up with a deeper ore.
 /// Reject if that point explains the changing view about as well as the ore.
 fn surface_fit(
@@ -148,27 +187,22 @@ fn surface_fit(
     read: &mut impl FnMut(Block) -> Option<Cell>,
 ) -> Option<bool> {
     for pose in poses {
-        for step in 1..=84 {
-            let point: Point =
-                std::array::from_fn(|i| pose.eye[i] + pose.look[i] * f64::from(step) / 4.);
-            if read(point.map(|x| x.floor() as i32))? != Cell::Solid {
-                continue;
+        let Some(point) = first_surface(pose, read)? else {
+            continue;
+        };
+        let mut total = 0.;
+        for other in poses {
+            let distance = distance_sq(other.eye, point).sqrt();
+            if distance < 0.01 {
+                return None;
             }
-            let mut total = 0.;
-            for other in poses {
-                let distance = distance_sq(other.eye, point).sqrt();
-                if distance < 0.01 {
-                    return None;
-                }
-                total += angle(
-                    other.look,
-                    std::array::from_fn(|j| (point[j] - other.eye[j]) / distance),
-                );
-            }
-            if total / poses.len() as f64 <= error + 1. {
-                return Some(true);
-            }
-            break;
+            total += angle(
+                other.look,
+                std::array::from_fn(|j| (point[j] - other.eye[j]) / distance),
+            );
+        }
+        if total / poses.len() as f64 <= error + 1. {
+            return Some(true);
         }
     }
     Some(false)
@@ -253,4 +287,25 @@ fn check(
     };
     let samples: [Pose; WINDOW] = std::array::from_fn(|i| poses[window.end + 1 - WINDOW + i]);
     Some(!surface_fit(&samples, window.error, &mut read)?)
+}
+
+#[cfg(test)]
+#[test]
+fn a_grazing_ray_hits_the_near_surface_before_the_deeper_wall() {
+    let pose = Pose {
+        tick: 0,
+        eye: [0.5, 0.5, 0.6],
+        look: [0.8, 0., 0.6],
+    };
+    // Enters x=1 at distance 0.625 and leaves z=0 at 2/3.
+    let point = first_surface(&pose, &mut |p| {
+        Some(if p == [1, 0, 0] || p[0] == 3 {
+            Cell::Solid
+        } else {
+            Cell::Open
+        })
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(point.map(|x| x.floor() as i32), [1, 0, 0]);
 }

@@ -204,6 +204,7 @@ struct Edit {
     dim: Dimension,
     pos: Block,
     removed_solid: bool,
+    ore: Option<Ore>,
 }
 
 impl Monitor {
@@ -231,17 +232,11 @@ impl Monitor {
         self.edits.push_back(edit);
     }
 
-    fn candidate(&self, uuid: u128, pos: Block) -> Option<Candidate> {
+    fn candidate(&self, uuid: u128, pos: Block, ore: Ore) -> Option<Candidate> {
         let track = self.tracks.get(&uuid)?;
         let poses = &track.poses;
-        let window = geometry::tracking(poses, pos)?;
-        if track
-            .used_through
-            .is_some_and(|t| poses[window.end + 1 - geometry::WINDOW].tick <= t)
-        {
-            return None;
-        }
-        let changes = self.reconstruct(track, pos, poses[window.end].tick)?;
+        let window = geometry::tracking(poses, pos, track.used_through)?;
+        let changes = self.reconstruct(track, pos, ore, poses[window.end].tick)?;
         Some(Candidate {
             poses: poses.clone(),
             window,
@@ -249,7 +244,13 @@ impl Monitor {
         })
     }
 
-    fn reconstruct(&self, track: &Track, pos: Block, end: u64) -> Option<HashMap<Block, bool>> {
+    fn reconstruct(
+        &self,
+        track: &Track,
+        pos: Block,
+        ore: Ore,
+        end: u64,
+    ) -> Option<HashMap<Block, Cell>> {
         let start = track.poses.front()?.tick;
         if self.lost_through.is_some_and(|t| t >= start) {
             return None;
@@ -259,20 +260,27 @@ impl Monitor {
         let mut changes = HashMap::new();
         for edit in self.edits.iter().rev().take_while(|e| e.tick >= start) {
             if edit.dim == track.dim && distance_sq(center(pos), center(edit.pos)) <= 32. * 32. {
-                let solid = edit.removed_solid && edit.tick > end;
-                *changes.entry(edit.pos).or_insert(true) &= solid;
+                if !edit.removed_solid || edit.tick <= end {
+                    changes.insert(edit.pos, Cell::Open);
+                } else {
+                    changes.entry(edit.pos).or_insert(if edit.ore == Some(ore) {
+                        Cell::Vein
+                    } else {
+                        Cell::Solid
+                    });
+                }
             }
         }
         Some(changes)
     }
 
-    fn route(&self, uuid: u128, pos: Block, dig: Dig) -> Option<Route> {
+    fn route(&self, uuid: u128, pos: Block, ore: Ore, dig: Dig) -> Option<Route> {
         let track = self.tracks.get(&uuid)?;
         if distance_sq(center(dig.last), center(pos)) > 36. {
             return None;
         }
         let end = track.poses.iter().position(|p| p.tick == dig.pose.tick)?;
-        let changes = self.reconstruct(track, pos, dig.pose.tick)?;
+        let changes = self.reconstruct(track, pos, ore, dig.pose.tick)?;
         Some(Route {
             dig,
             poses: track.poses.range(..=end).copied().collect(),
@@ -284,13 +292,13 @@ impl Monitor {
 struct Route {
     dig: Dig,
     poses: VecDeque<Pose>,
-    changes: HashMap<Block, bool>,
+    changes: HashMap<Block, Cell>,
 }
 
 struct Candidate {
     poses: VecDeque<Pose>,
     window: geometry::Window,
-    changes: HashMap<Block, bool>,
+    changes: HashMap<Block, Cell>,
 }
 
 pub fn sample(host: &dyn ServerHost, player: PlayerRef, tick: u64) {
@@ -321,6 +329,42 @@ pub fn sample(host: &dyn ServerHost, player: PlayerRef, tick: u64) {
     });
 }
 
+fn observe_find(
+    s: &mut state::State,
+    uuid: u128,
+    dim: Dimension,
+    pos: Block,
+    ore: Ore,
+    cfg: &crate::config::Xray,
+) -> Option<(Option<Candidate>, Option<Route>)> {
+    let tick = s.ticks;
+    let dig = s.aim.tracks.get_mut(&uuid)?.dig.take();
+    if s.xray.aim_placed.contains(&(dim, pos))
+        || s.xray.placed_targets.contains(&(dim, pos))
+        || !s
+            .aim
+            .tracks
+            .get_mut(&uuid)?
+            .first_break(tick, dim, ore, pos)
+    {
+        return None;
+    }
+    let name = s.online_names.get(&uuid)?;
+    let record = s.xray.players.entry(store::uuid_string(uuid)).or_default();
+    if record.name != *name {
+        record.name.clone_from(name);
+    }
+    s.xray_dirty = true;
+    let aim = if cfg.aim_enabled {
+        record.aim.record(ore);
+        s.aim.candidate(uuid, pos, ore)
+    } else {
+        None
+    };
+    let route = dig.and_then(|dig| s.aim.route(uuid, pos, ore, dig));
+    Some((aim, route))
+}
+
 pub fn changed(
     level: &dyn LevelHost,
     uuid: u128,
@@ -345,6 +389,7 @@ pub fn changed(
             dim,
             pos,
             removed_solid,
+            ore,
         });
         if placed.is_some() {
             s.xray_dirty |= s.xray.aim_placed.insert((dim, pos));
@@ -359,30 +404,7 @@ pub fn changed(
             compare = true;
         }
         let ore = ore.filter(|_| broken)?;
-        let dig = s.aim.tracks.get_mut(&uuid)?.dig.take();
-        if s.xray.aim_placed.contains(&(dim, pos))
-            || s.xray.placed_targets.contains(&(dim, pos))
-            || !s
-                .aim
-                .tracks
-                .get_mut(&uuid)?
-                .first_break(tick, dim, ore, pos)
-        {
-            return None;
-        }
-        let name = s.online_names.get(&uuid)?;
-        let record = s.xray.players.entry(store::uuid_string(uuid)).or_default();
-        if record.name != *name {
-            record.name.clone_from(name);
-        }
-        record.aim.record(ore);
-        s.xray_dirty = true;
-        let aim = if cfg.aim_enabled {
-            s.aim.candidate(uuid, pos)
-        } else {
-            None
-        };
-        let route = dig.and_then(|dig| s.aim.route(uuid, pos, dig));
+        let (aim, route) = observe_find(s, uuid, dim, pos, ore, cfg)?;
         Some((ore, aim, route))
     })
     .flatten();
@@ -392,9 +414,9 @@ pub fn changed(
     let Some((ore, candidate, route)) = observation else {
         return;
     };
-    let lookup = |changes: &HashMap<Block, bool>, p| {
-        if let Some(&solid) = changes.get(&p) {
-            return Some(if solid { Cell::Solid } else { Cell::Open });
+    let lookup = |changes: &HashMap<Block, Cell>, p| {
+        if let Some(&cell) = changes.get(&p) {
+            return Some(cell);
         }
         let id = level.state_block(level.block_state(p)?)?;
         Some(if Ore::parse(dim, id) == Some(ore) {
