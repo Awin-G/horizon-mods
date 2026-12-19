@@ -328,6 +328,7 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
     // 0.13's sidebar title, never edited: today's.
     let write = smp_board::migrate(&mut config.board) | write;
     let write = config.auction.migrate_duration() | write;
+    let write = config.chunk_loaders.migrate_defaults() | write;
     if write && let Err(e) = smp_store::write_json(&config_path, &config) {
         log::error!("[smp] {e}");
     }
@@ -412,7 +413,12 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
         );
     }
     let shows = load_shows(&dir);
-    let loaders = loaders::Loaders::open(config.chunk_loaders, economy.as_mut().ok());
+    let mut loaders = loaders::Loaders::open(config.chunk_loaders, economy.as_mut().ok());
+    if loaders.config.enabled
+        && let Ok(places) = &places
+    {
+        loaders.reconcile_slots(|who| places.active_seconds(who));
+    }
     Smp {
         market_menus: trading::load_menus(&dir),
         dir,
@@ -3359,24 +3365,64 @@ pub(crate) fn guard(game: &mut Game<'_>, pos: [i32; 3], need: Need<'_>, canceled
         }
     }
 }
-/// A player hits the entity `entity` of type `kind` at `pos`: canceled between teammates (their team's pvp off),
-/// or when claims protect that type and the chunk is claimed by someone who doesn't trust
-/// them (`native_attack_entity`).
+/// Decide both policies against one snapshot. A concurrent state update must
+/// not turn a missed claim lookup into permission to damage another player.
+fn pvp_denial(
+    dimension: &str,
+    pos: [f64; 3],
+    attacker: u128,
+    victim: u128,
+) -> Option<&'static str> {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let smp = state.as_ref()?;
+    if smp.switches.on(Part::Claims) {
+        let Ok(claims) = &smp.claims else {
+            return Some("Claim protection is unavailable.");
+        };
+        if claims.pvp_off(dimension, pos[0].floor() as i32, pos[2].floor() as i32) {
+            return Some("PvP is off on this land.");
+        }
+    }
+    if smp.switches.on(Part::Teams)
+        && let Ok(teams) = &smp.teams
+        && teams.config.enabled
+        && teams.friendly_fire_blocked(attacker, victim)
+    {
+        return Some("Your team's PvP is off: its owner turns it on with /team pvp on.");
+    }
+    None
+}
+
+/// Check each target at its own feet, including bystanders across a claim boundary.
 pub(crate) fn attack(
     game: &mut Game<'_>,
+    dimension: &str,
     kind: &str,
     entity: i32,
     pos: [f64; 3],
     canceled: &mut bool,
 ) {
-    if *canceled || !true {
+    if *canceled {
         return;
     }
     if kind == "minecraft:player" {
-        // No player hurts another on land whose owner turned PvP off, then a teammate is spared while their
-        // team's pvp is off.
-        crate::claims_glue::pvp(game, pos, canceled);
-        teams::friendly_fire(game, entity, canceled);
+        let players = game.h.players();
+        let Some(attacker) = players.acting_player() else {
+            *canceled = true;
+            return;
+        };
+        let Some(victim) = players
+            .server_players()
+            .into_iter()
+            .find(|p| p.entity().id() as i32 == entity)
+        else {
+            *canceled = true;
+            return;
+        };
+        if let Some(reason) = pvp_denial(dimension, pos, attacker.uuid(), victim.uuid()) {
+            *canceled = true;
+            game.native_action_bar(attacker.uuid(), Text::literal(reason).with_color(text::RED));
+        }
         return;
     }
     let protected = STATE

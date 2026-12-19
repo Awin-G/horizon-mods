@@ -70,8 +70,8 @@ fn location(site: &Site) -> String {
 }
 
 fn coverage(site: &Site) -> String {
-    let [x, z] = site.chunk().map(|chunk| chunk * 16);
-    format!("X {x} to {} · Z {z} to {}", x + 15, z + 15)
+    let [x, z] = site.chunk().map(|chunk| chunk * 16 - 16);
+    format!("X {x} to {} · Z {z} to {}", x + 47, z + 47)
 }
 
 fn balance(loaders: &Loaders, e: &Economy, seconds: u64) -> String {
@@ -99,10 +99,14 @@ fn summary(
     // The setup click can precede the first region sample.
     if status == "Starting"
         && let Some(level) = game.h.level(&unit.site.dimension)
-        && let Some(tickets) = level
-            .chunk_ref(&*game.h, unit.site.chunk())
-            .and_then(|c| c.tickets(&*game.h))
-        && independently_ticking(game, level, &unit.site, &tickets)
+        && unit.site.area().into_iter().all(|pos| {
+            level
+                .chunk_ref(&*game.h, pos)
+                .and_then(|c| c.tickets(&*game.h))
+                .is_some_and(|tickets| {
+                    independently_ticking(game, level, &unit.site, pos, &tickets)
+                })
+        })
     {
         status = "Ready";
     }
@@ -121,7 +125,10 @@ fn summary(
         &[
             (location(&unit.site), "gray"),
             (coverage(&unit.site), "aqua"),
-            ("Free while the chunk is already ticking.".into(), "white"),
+            (
+                "Free while all 9 chunks are already ticking.".into(),
+                "white",
+            ),
         ],
     );
     (title, item)
@@ -285,7 +292,7 @@ pub(in crate::glue) fn offer(
         game.with_lore(
             button,
             &[
-                ("1 chunk · Reusable".into(), "white"),
+                ("3×3 chunks · Reusable".into(), "white"),
                 (
                     format!(
                         "{}/hour · {}h max",

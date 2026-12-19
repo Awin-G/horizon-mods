@@ -375,6 +375,7 @@ impl Hooks for Mod {
         let mut canceled = event.cancelled;
         glue::attack(
             &mut Game::new(host),
+            event.dimension,
             event.kind,
             event.entity,
             event.pos,

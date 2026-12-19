@@ -1775,7 +1775,13 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     assert_eq!(balance(), locked_balance);
     with_smp(|s| s.places.as_mut().unwrap().played(DUCKY, 36_000_000, false));
     host.command("chunkloader");
-    assert_eq!(host.name(13), "Buy · 1,000 coins");
+    assert_eq!(host.name(13), "Buy · 500 coins");
+    assert!(host.lore(13).iter().any(|line| line.contains("3×3 chunks")));
+    assert!(
+        host.lore(13)
+            .iter()
+            .any(|line| line.contains("250 coins/hour"))
+    );
     // Mode can change with an actionable offer already on screen.
     host.creative = true;
     host.click(13);
@@ -1803,7 +1809,7 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     let offer = host.window;
     let before = balance();
     host.click(13);
-    assert_eq!(balance(), before - 1000);
+    assert_eq!(balance(), before - 500);
     host.command("market search chunk loader");
     host.stale(offer, 13);
     let mut game = Game::new(&mut host);

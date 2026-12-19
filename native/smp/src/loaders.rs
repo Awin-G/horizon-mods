@@ -75,16 +75,30 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: true,
-            purchase_price: 1000,
-            coins_per_hour: ORIGINAL_RATE,
+            purchase_price: 500,
+            coins_per_hour: 250,
             capacity_hours: 12,
-            slot_hours: vec![10, 20, 35, 55, 80, 110, 150, 195, 245, 300],
+            slot_hours: vec![10, 50, 150, 300],
             label_range: 16,
         }
     }
 }
 
 impl Config {
+    pub(super) fn migrate_defaults(&mut self) -> bool {
+        if self.purchase_price != 1000
+            || self.coins_per_hour != ORIGINAL_RATE
+            || self.slot_hours != [10, 20, 35, 55, 80, 110, 150, 195, 245, 300]
+        {
+            return false;
+        }
+        let defaults = Self::default();
+        self.purchase_price = defaults.purchase_price;
+        self.coins_per_hour = defaults.coins_per_hour;
+        self.slot_hours = defaults.slot_hours;
+        true
+    }
+
     fn slots(&self, active_seconds: i64) -> (usize, Option<u64>) {
         let played = active_seconds.max(0) as u64;
         let count = self
@@ -136,6 +150,17 @@ impl Site {
         [self.pos[0] >> 4, self.pos[2] >> 4]
     }
 
+    fn area(&self) -> [[i32; 2]; 9] {
+        let [x, z] = self.chunk();
+        std::array::from_fn(|i| [x + i as i32 % 3 - 1, z + i as i32 / 3 - 1])
+    }
+
+    fn accessible(&self, claims: &Claims, who: u128) -> bool {
+        self.area()
+            .into_iter()
+            .all(|[x, z]| claims.relation(&self.dimension, x * 16, z * 16, who) != Some(false))
+    }
+
     fn owner(&self, claims: &Claims, who: u128) -> Option<u128> {
         let [x, _, z] = self.pos;
         if claims.relation(&self.dimension, x, z, who) != Some(true) {
@@ -159,14 +184,35 @@ impl Site {
         let Some(&controller) = TICKETS.get() else {
             return false;
         };
-        let Some(chunk) = game
-            .h
-            .level(&self.dimension)
-            .and_then(|l| l.chunk_ref(&*game.h, self.chunk()))
-        else {
+        let Some(world) = game.h.level(&self.dimension) else {
             return false;
         };
-        chunk.set_transient_forced(game.h, controller, u128::from(id), hold, false)
+        // One operation per loader, keyed by chunk too. Roll back a partial
+        // acquisition so an unavailable corner cannot leave free tickets.
+        let mut acquired = Vec::new();
+        for pos in self.area() {
+            let Some(chunk) = world.chunk_ref(&*game.h, pos) else {
+                if hold {
+                    break;
+                }
+                continue;
+            };
+            let changed =
+                chunk.set_transient_forced(game.h, controller, u128::from(id), hold, false);
+            if hold {
+                if !changed {
+                    break;
+                }
+                acquired.push(chunk);
+            }
+        }
+        if hold && acquired.len() != 9 {
+            for chunk in acquired {
+                chunk.set_transient_forced(game.h, controller, u128::from(id), false, false);
+            }
+            return false;
+        }
+        true
     }
 }
 
@@ -176,7 +222,7 @@ struct Deposit {
     coins: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Unit {
     site: Site,
     payer: String,
@@ -188,6 +234,7 @@ struct Unit {
 impl Unit {
     fn valid(&self, claims: &Claims) -> bool {
         smp_store::parse_uuid(&self.payer)
+            .filter(|&u| self.site.accessible(claims, u))
             .and_then(|u| self.site.owner(claims, u))
             .is_some_and(|land| smp_store::uuid_string(land) == self.land)
     }
@@ -317,11 +364,18 @@ impl Data {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Observation {
-    Removed,
-    Standby,
-    Running,
+// A region can verify only part of the footprint. Combine its samples
+// with other regions before deciding whether this second was billable.
+#[derive(Default)]
+struct Observation {
+    block_present: Option<bool>,
+    independent: [Option<bool>; 9],
+}
+
+impl Observation {
+    fn complete(&self) -> bool {
+        self.block_present == Some(true) && self.independent.iter().all(Option::is_some)
+    }
 }
 
 // The host lists direct tickets. Player loading alone includes chunks that
@@ -331,6 +385,7 @@ fn independently_ticking(
     game: &Game<'_>,
     world: mod_api::LevelRef,
     site: &Site,
+    [x, z]: [i32; 2],
     direct: &[mod_api::ChunkTicket],
 ) -> bool {
     const ENTITY: i32 = 31;
@@ -340,7 +395,6 @@ fn independently_ticking(
     {
         return true;
     }
-    let [x, z] = site.chunk();
     let reaches = |pos: [i32; 2], kind: &str| {
         let distance = x.abs_diff(pos[0]).max(z.abs_diff(pos[1]));
         world
@@ -436,6 +490,33 @@ impl Loaders {
         }
     }
 
+    // A reduced schedule keeps the oldest funded slots. Credit the
+    // remainder through the same persistent refund path as withdrawal.
+    pub(super) fn reconcile_slots(&mut self, active_seconds: impl Fn(u128) -> i64) {
+        let mut remaining = HashMap::new();
+        let mut excess = Vec::new();
+        for (&id, unit) in &self.data.units {
+            if unit.seconds == 0 {
+                continue;
+            }
+            let Some(payer) = smp_store::parse_uuid(&unit.payer) else {
+                continue;
+            };
+            let slots = remaining
+                .entry(payer)
+                .or_insert_with(|| self.config.slots(active_seconds(payer)).0);
+            if *slots == 0 {
+                excess.push(id);
+            } else {
+                *slots -= 1;
+            }
+        }
+        for id in excess {
+            self.data.withdraw(id);
+            self.dirty = true;
+        }
+    }
+
     // Failed credits stay in the same economy snapshot as the pool and are
     // retried. Only the difference between escrow and all liabilities is spent.
     fn settle(&mut self, e: &mut Economy, out: &mut Vec<Out>) {
@@ -494,9 +575,6 @@ impl Loaders {
     // block exists. Missing samples suspend billing, never imply destruction.
     fn inspect(&mut self, game: &Game<'_>, level: Option<mod_api::LevelRef>) {
         for (&id, unit) in &self.data.units {
-            if self.observations.contains_key(&id) {
-                continue;
-            }
             let site = &unit.site;
             let Some(world) = game.h.level(&site.dimension) else {
                 continue;
@@ -504,25 +582,28 @@ impl Loaders {
             if level.is_some_and(|l| world != l) {
                 continue;
             }
-            let Some(chunk) = world.chunk_ref(&*game.h, site.chunk()) else {
-                continue;
-            };
-            if !chunk.loaded(&*game.h) {
+            let sample = self.observations.entry(id).or_default();
+            if sample.block_present.is_none()
+                && world
+                    .chunk_ref(&*game.h, site.chunk())
+                    .is_some_and(|c| c.loaded(&*game.h))
+            {
+                sample.block_present =
+                    block_id(game, &site.dimension, site.pos).map(|b| b == BLOCK);
+            }
+            if !unit.running || sample.block_present == Some(false) {
                 continue;
             }
-            if let Some(block) = block_id(game, &site.dimension, site.pos) {
-                if block != BLOCK {
-                    self.observations.insert(id, Observation::Removed);
-                } else if unit.running
+            for (pos, state) in site.area().into_iter().zip(&mut sample.independent) {
+                if state.is_some() {
+                    continue;
+                }
+                if let Some(chunk) = world.chunk_ref(&*game.h, pos)
+                    && chunk.loaded(&*game.h)
                     && chunk.full_status(&*game.h) == Some(mod_api::FullChunkStatus::EntityTicking)
                     && let Some(tickets) = chunk.tickets(&*game.h)
                 {
-                    let state = if independently_ticking(game, world, site, &tickets) {
-                        Observation::Standby
-                    } else {
-                        Observation::Running
-                    };
-                    self.observations.insert(id, state);
+                    *state = Some(independently_ticking(game, world, site, pos, &tickets));
                 }
             }
         }
@@ -530,13 +611,16 @@ impl Loaders {
 
     fn step(&mut self, game: &mut Game<'_>, claims: Option<&Claims>, out: &mut Vec<Out>) {
         let mut desired = BTreeMap::new();
+        // Units are visited oldest first. Count a shared chunk only once,
+        // without letting two overlapping loaders put each other on standby.
+        let mut covered = HashSet::new();
         let data = &mut self.data;
         let mut removed = Vec::new();
         let mut revoked = Vec::new();
         let broken = std::mem::take(&mut *BROKEN.lock().unwrap_or_else(|e| e.into_inner()));
         for (&id, unit) in &mut data.units {
-            let observed = self.observations.remove(&id);
-            if broken.contains(&unit.site) || observed == Some(Observation::Removed) {
+            let observed = self.observations.remove(&id).unwrap_or_default();
+            if broken.contains(&unit.site) || observed.block_present == Some(false) {
                 removed.push(id);
                 continue;
             }
@@ -550,10 +634,18 @@ impl Loaders {
                 continue;
             }
             let lease = self.leases.entry(id).or_default();
-            lease.standby = observed == Some(Observation::Standby);
-            lease.ready = observed.is_some() && self.tickets.contains_key(&id);
+            lease.ready = observed.complete() && self.tickets.contains_key(&id);
+            lease.standby = false;
             if lease.ready {
                 lease.missed = 0;
+                lease.standby = true;
+                for (pos, independent) in unit.site.area().into_iter().zip(observed.independent) {
+                    if independent == Some(false)
+                        && covered.insert((unit.site.dimension.as_str(), pos))
+                    {
+                        lease.standby = false;
+                    }
+                }
                 if !lease.standby {
                     unit.seconds = unit.seconds.saturating_sub(1);
                     self.dirty = true;
@@ -597,6 +689,7 @@ impl Loaders {
             if desired.contains_key(&id) {
                 return true;
             }
+            // Closing a level also releases all its transient tickets.
             site.ticket(game, id, false);
             false
         });
@@ -799,6 +892,146 @@ mod tests {
     }
 
     #[test]
+    fn old_defaults_reprice_once_and_excess_slots_refund() {
+        let (mut l, _, dir) = fixture("schedule");
+        let mut cfg = Config {
+            purchase_price: 1000,
+            coins_per_hour: 1000,
+            slot_hours: vec![10, 20, 35, 55, 80, 110, 150, 195, 245, 300],
+            ..Config::default()
+        };
+        let mut custom = cfg.clone();
+        custom.purchase_price = 700;
+        assert!(!custom.migrate_defaults());
+        assert!(cfg.migrate_defaults());
+        assert!(!cfg.migrate_defaults());
+        assert_eq!((cfg.purchase_price, cfg.coins_per_hour), (500, 250));
+        let mut e = Economy::open(&dir, Default::default()).unwrap();
+        e.mint_pool("test", KEY, 6000, "").unwrap();
+        l.data.rate = 1000;
+        l.data.units.get_mut(&1).unwrap().seconds = 4 * 3600;
+        let mut other = l.data.units[&1].clone();
+        other.seconds = 2 * 3600;
+        other.site.pos[0] += 64;
+        l.data.units.insert(2, other);
+        l.data.last_id = 2;
+        e.set_ext(KEY, serde_json::to_value(&l.data).unwrap());
+        let mut restored = Loaders::open(cfg, Some(&mut e));
+        restored.reconcile_slots(|_| 25 * 3600);
+        restored.reconcile_slots(|_| 25 * 3600);
+        assert_eq!(restored.data.units[&1].seconds, 12 * 3600);
+        assert_eq!(restored.data.units[&2].seconds, 0);
+        assert_eq!(
+            restored.data.refunds[&smp_store::uuid_string(u128::MAX)],
+            3000
+        );
+        assert_eq!(restored.data.outstanding(), 6000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_foreign_corner_stops_the_whole_footprint() {
+        let (mut l, claims, dir) = fixture("corner");
+        let site = &l.data.units[&1].site;
+        assert_eq!(
+            site.area(),
+            [
+                [-2, -1],
+                [-1, -1],
+                [0, -1],
+                [-2, 0],
+                [-1, 0],
+                [0, 0],
+                [-2, 1],
+                [-1, 1],
+                [0, 1]
+            ]
+        );
+        assert!(l.data.units[&1].valid(&claims));
+        smp_store::write_json(
+            &dir.join("claims.json"),
+            &serde_json::json!({
+                "chunks":{"minecraft:overworld -1 0":smp_store::uuid_string(2),
+                          "minecraft:overworld 0 1":smp_store::uuid_string(3)},
+                "trust":{(smp_store::uuid_string(2)):[smp_store::uuid_string(u128::MAX)]}
+            }),
+        )
+        .unwrap();
+        let revoked = Claims::open(&dir, Default::default()).unwrap();
+        let mut host = FakeHost::new();
+        l.step(&mut Game::new(&mut host), Some(&revoked), &mut Vec::new());
+        assert_eq!(l.data.units[&1].seconds, 0);
+        assert!(l.tickets.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_corner_suspends_billing_and_one_needed_corner_costs_one_second() {
+        let (mut l, claims, dir) = fixture("partial");
+        let mut host = FakeHost::new();
+        let mut game = Game::new(&mut host);
+        for (corner, remaining) in [(None, 2), (Some(true), 2), (Some(false), 1)] {
+            let mut independent = [Some(true); 9];
+            independent[8] = corner;
+            l.observations.insert(
+                1,
+                Observation {
+                    block_present: Some(true),
+                    independent,
+                },
+            );
+            l.step(&mut game, Some(&claims), &mut Vec::new());
+            assert_eq!(l.data.units[&1].seconds, remaining);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overlapping_loaders_charge_once_when_only_the_shared_strip_needs_a_ticket() {
+        let (mut l, _, dir) = fixture("overlap");
+        let mut other = l.data.units[&1].clone();
+        other.site.pos[0] += 32;
+        l.tickets.insert(2, other.site.clone());
+        l.data.units.insert(2, other);
+        let owner = smp_store::uuid_string(2);
+        smp_store::write_json(
+            &dir.join("claims.json"),
+            &serde_json::json!({
+                "chunks":{"minecraft:overworld -1 0":owner,"minecraft:overworld 1 0":owner},
+                "trust":{(owner):[smp_store::uuid_string(u128::MAX)]}
+            }),
+        )
+        .unwrap();
+        let claims = Claims::open(&dir, Default::default()).unwrap();
+        let mut host = FakeHost::new();
+        let mut game = Game::new(&mut host);
+        for (&id, unit) in &l.data.units {
+            l.observations.insert(
+                id,
+                Observation {
+                    block_present: Some(true),
+                    independent: unit.site.area().map(|[x, _]| Some(x != 0)),
+                },
+            );
+        }
+        l.step(&mut game, Some(&claims), &mut Vec::new());
+        assert_eq!(l.data.units[&1].seconds, 1);
+        assert_eq!(l.data.units[&2].seconds, 2);
+        l.data.withdraw(1);
+        l.observations.insert(
+            2,
+            Observation {
+                block_present: Some(true),
+                independent: [Some(false); 9],
+            },
+        );
+        l.step(&mut game, Some(&claims), &mut Vec::new());
+        assert_eq!(l.data.units[&2].seconds, 1);
+        assert_eq!(l.tickets.keys().copied().collect::<Vec<_>>(), [2]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_bill_a_verified_second_then_release_at_zero() {
         let (mut l, claims, dir) = fixture("time");
         let mut host = FakeHost::new();
@@ -807,13 +1040,25 @@ mod tests {
         l.step(&mut game, Some(&claims), &mut out);
         assert_eq!(l.data.units[&1].seconds, 2);
         for _ in 0..40 {
-            l.observations.insert(1, Observation::Standby);
+            l.observations.insert(
+                1,
+                Observation {
+                    block_present: Some(true),
+                    independent: [Some(true); 9],
+                },
+            );
             l.step(&mut game, Some(&claims), &mut out);
         }
         assert_eq!(l.data.units[&1].seconds, 2);
         assert_eq!(l.status(1, &l.data.units[&1]), "Ready");
         for remaining in [1, 0] {
-            l.observations.insert(1, Observation::Running);
+            l.observations.insert(
+                1,
+                Observation {
+                    block_present: Some(true),
+                    independent: [Some(false); 9],
+                },
+            );
             l.step(&mut game, Some(&claims), &mut out);
             assert_eq!(l.data.units[&1].seconds, remaining);
         }
@@ -845,9 +1090,9 @@ mod tests {
         let mut e = Economy::open(&dir, Default::default()).unwrap();
         let payer = u128::MAX;
         e.seen(payer, "Payer");
-        e.adjust("test", payer, 2000, "").unwrap();
+        e.adjust("test", payer, 500, "").unwrap();
         let initial = e.balance(payer);
-        e.to_pool("loader_deposit", payer, KEY, 2000, "").unwrap();
+        e.to_pool("loader_deposit", payer, KEY, 500, "").unwrap();
         l.settle(&mut e, &mut Vec::new());
         assert_eq!(e.balance(payer), initial - 1);
         assert_eq!(e.pool(KEY), 0);
@@ -871,18 +1116,18 @@ mod tests {
         e.seen(payer, "Payer");
         let max = smp_economy::MAX_AMOUNT * 1000;
         e.adjust("test", payer, max - e.balance(payer), "").unwrap();
-        e.to_pool("loader_deposit", payer, KEY, 2000, "").unwrap();
-        e.adjust("test", payer, 2000, "").unwrap();
+        e.to_pool("loader_deposit", payer, KEY, 500, "").unwrap();
+        e.adjust("test", payer, 500, "").unwrap();
         l.data.units.get_mut(&1).unwrap().seconds = 7200;
         l.data.detach(1);
         l.dirty = true;
         l.settle(&mut e, &mut Vec::new());
-        assert_eq!(e.pool(KEY), 2000);
+        assert_eq!(e.pool(KEY), 500);
         l.save(&mut e);
         e.save().unwrap();
         let mut e = Economy::open(&dir, Default::default()).unwrap();
         let mut restored = Loaders::open(Config::default(), Some(&mut e));
-        e.adjust("test", payer, -2000, "").unwrap();
+        e.adjust("test", payer, -500, "").unwrap();
         restored.settle(&mut e, &mut Vec::new());
         restored.settle(&mut e, &mut Vec::new());
         assert_eq!(e.balance(payer), max);
@@ -910,13 +1155,13 @@ mod tests {
     }
 
     #[test]
-    fn personal_slots_unlock_at_non_afk_milestones_and_stop_at_ten() {
+    fn personal_slots_unlock_at_non_afk_milestones_and_stop_at_four() {
         let cfg = Config::default();
         assert_eq!(cfg.slots(35_999), (0, Some(1)));
-        assert_eq!(cfg.slots(36_000), (1, Some(36_000)));
-        assert_eq!(cfg.slots(60 * 3600), (4, Some(20 * 3600)));
-        assert_eq!(cfg.slots(300 * 3600 - 1), (9, Some(1)));
-        assert_eq!(cfg.slots(300 * 3600), (10, None));
+        assert_eq!(cfg.slots(36_000), (1, Some(40 * 3600)));
+        assert_eq!(cfg.slots(60 * 3600), (2, Some(90 * 3600)));
+        assert_eq!(cfg.slots(300 * 3600 - 1), (3, Some(1)));
+        assert_eq!(cfg.slots(300 * 3600), (4, None));
     }
 
     #[test]
@@ -926,14 +1171,14 @@ mod tests {
             c.quote(0),
             Some(Deposit {
                 seconds: 7200,
-                coins: 2000
+                coins: 500
             })
         );
         assert_eq!(
             c.quote(11 * 3600),
             Some(Deposit {
                 seconds: 3600,
-                coins: 1000
+                coins: 250
             })
         );
         assert_eq!(c.quote(12 * 3600), None);
@@ -944,7 +1189,7 @@ mod tests {
                 coins: 1
             })
         );
-        for rate in [1, 999, 1000, 1001, 1_000_000] {
+        for rate in [1, 250, 999, 1000, 1001, 1_000_000] {
             let config = Config {
                 coins_per_hour: rate,
                 ..Config::default()

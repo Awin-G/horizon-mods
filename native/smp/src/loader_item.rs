@@ -52,6 +52,9 @@ fn placement(smp: &Smp, who: u128, site: &Site) -> Result<Unit, String> {
     let owner = site
         .owner(smp.claims.as_ref().unwrap(), who)
         .ok_or("Place a Chunk Loader on your claim or trusted land.")?;
+    if !site.accessible(smp.claims.as_ref().unwrap(), who) {
+        return Err("The 3×3 area includes a claim you cannot use.".into());
+    }
     let payer = smp_store::uuid_string(who);
     let land = smp_store::uuid_string(owner);
     let data = &smp.loaders.data;

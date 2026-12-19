@@ -244,37 +244,6 @@ pub(super) fn chat_heard(
     true
 }
 
-/// A player's hit on the entity `target` (`attack_entity`): cancelled between teammates while their team's pvp is
-/// off.
-pub(super) fn friendly_fire(game: &mut Game<'_>, target: i32, canceled: &mut bool) {
-    let Some(who) = game.native_acting_player() else {
-        return;
-    };
-    let blocked = {
-        let state = super::STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(teams) = state
-            .as_ref()
-            .filter(|s| s.switches.on(Part::Teams))
-            .and_then(|s| s.teams.as_ref().ok())
-            .filter(|t| t.config.enabled && t.team_of(who.uuid).is_some())
-        else {
-            return;
-        };
-        game.native_server_players()
-            .iter()
-            .find(|p| p.entity_id == target)
-            .is_some_and(|victim| teams.friendly_fire_blocked(who.uuid, victim.uuid))
-    };
-    if blocked {
-        *canceled = true;
-        game.native_action_bar(
-            who.uuid,
-            Text::literal("Your team's PvP is off: its owner turns it on with /team pvp on.")
-                .with_color(text::RED),
-        );
-    }
-}
-
 /// Each tick: the chat lines queued are delivered, and once a second the invitations nobody answered expire.
 pub(super) fn tick(game: &mut Game<'_>, smp: &mut Smp, second: bool, now: i64) -> Vec<Out> {
     let mut out = Vec::new();
