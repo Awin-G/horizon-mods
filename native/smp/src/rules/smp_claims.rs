@@ -436,13 +436,14 @@ impl Claims {
         }
     }
 
-    /// Takes out of an explosion's blocks those in a claim: explosions
-    /// spare claimed land, whoever lit them, unless its owner lets them in.
-    pub fn spare(&self, dimension: &str, blocks: &mut Vec<[i32; 3]>) {
+    /// TNT attributed to a player may break that player's blocks. Trust does
+    /// not grant demolition rights. Check each block even across a chunk edge.
+    pub fn spare(&self, dimension: &str, tnt_owner: Option<u128>, blocks: &mut Vec<[i32; 3]>) {
         if self.config.enabled && self.owners.get(dimension).is_some_and(|c| !c.is_empty()) {
             blocks.retain(|b| {
-                self.owner(dimension, b[0], b[2])
-                    .is_none_or(|o| self.allows(o, Toggle::Explosions))
+                self.owner(dimension, b[0], b[2]).is_none_or(|owner| {
+                    Some(owner) == tnt_owner || self.allows(owner, Toggle::Explosions)
+                })
             });
         }
     }
@@ -1303,10 +1304,16 @@ mod tests {
         .unwrap();
         assert!(c.spread_allowed(ow, [16, 64, 8], [15, 64, 8], None));
         assert!(!c.spread_allowed(ow, [15, 64, 8], [16, 64, 8], None));
-        // Explosions spare both claims, not the land around them.
-        let mut blocks = vec![[0, 64, 0], [20, 64, 0], [40, 64, 0], [-1, 64, 0]];
-        c.spare(ow, &mut blocks);
-        assert_eq!(blocks, vec![[40, 64, 0], [-1, 64, 0]]);
+        let blast = [[15, 64, 0], [16, 64, 0], [40, 64, 0], [-1, 64, 0]];
+        let damage = |dimension, player| {
+            let mut blocks = blast.to_vec();
+            c.spare(dimension, player, &mut blocks);
+            blocks
+        };
+        assert_eq!(damage(ow, None), blast[2..]);
+        assert_eq!(damage(ow, Some(A)), [blast[0], blast[2], blast[3]]);
+        assert_eq!(damage(ow, Some(B)), blast[1..]);
+        assert_eq!(damage("minecraft:the_nether", None), blast);
         assert!(c.protects("minecraft:item_frame") && c.protects("minecraft:cow"));
         c.config.protected_entities = vec!["minecraft:cow".into()];
         assert!(
@@ -2225,11 +2232,11 @@ mod tests {
         let mut c = alex_land(&d);
         let blocks = || vec![[2, 64, 2], [20, 64, 2]];
         let mut b = blocks();
-        c.spare(OW, &mut b);
+        c.spare(OW, None, &mut b);
         assert_eq!(b, vec![[20, 64, 2]]);
         c.flip(A, Toggle::Explosions);
         let mut b = blocks();
-        c.spare(OW, &mut b);
+        c.spare(OW, None, &mut b);
         assert_eq!(b, blocks());
         let _ = std::fs::remove_dir_all(d);
     }

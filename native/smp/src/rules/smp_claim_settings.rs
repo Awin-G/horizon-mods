@@ -196,7 +196,7 @@ impl Toggle {
             Toggle::Trading => "Trade with villagers and wandering traders.",
             Toggle::Fluids => "Water and lava may flow in from outside.",
             Toggle::Fire => "Fire and lava may spread in from outside.",
-            Toggle::Explosions => "Explosions may break your blocks.",
+            Toggle::Explosions => "Allow other explosions alongside your own TNT.",
             Toggle::Projectiles => "Arrows and other shots from outside may hit your blocks.",
             Toggle::Pistons => "Pistons outside may push blocks into your land.",
             Toggle::MobGriefing => {

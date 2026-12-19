@@ -558,14 +558,14 @@ impl Hooks for Mod {
         )
     }
 
-    /// An explosion's blocks: claimed land is spared, and so are the animals and frames there it would reach.
+    /// By default only the owner's TNT can break claimed blocks. Entity protection applies to every blast.
     fn explosion_detonate(
         &self,
         host: &mut dyn ServerHost,
         event: &mut mod_api::ExplosionDetonateEvent<'_>,
     ) {
         let game = Game::new(host);
-        glue::explosion(event.dimension, event.blocks);
+        glue::explosion(event.dimension, event.tnt_owner, event.blocks);
         claims_glue::blast(event.dimension, event.center);
         claims_glue::spare(&game, event.dimension, event.entities);
     }

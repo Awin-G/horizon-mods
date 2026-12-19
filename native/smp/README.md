@@ -348,9 +348,10 @@ is claimed, in every dimension (48 frees chunks −3 to 3, as x 48 is chunk 3's 
 `claims.no_new_claims_radius` (0, none) refuses new claims touching that many blocks of 0 0 in
 `claims.no_new_claims_dimensions` (default `["minecraft:overworld"]`) without dropping existing claims at start;
 `/unclaim` on your own chunk inside that ring asks you to run `/unclaim` again within 15 seconds to confirm. The world stays out too: no water or lava flows, no fire spreads or burns, and no piston pushes into
-a claim from land that isn't its owner's (or a player's they trust), and explosions break no claimed block, whoever
-lit them (a TNT cannon, a creeper, a crystal, a bed, a wither skull), nor the claim's animals, paintings and item
-frames, and farmland in a claim is never trampled to dirt, whoever falls on it. Buckets are guarded where they fill or empty; nothing is placed against a claim's border from outside (a
+a claim from land that isn't its owner's (or a player's they trust). By default, only TNT attributed to the claim owner can
+break blocks in a claim. This check applies to each block across borders. Unattributed TNT, including redstone
+ignition, and other explosions spare claimed blocks unless the owner enables Explosions. All blasts spare protected animals, paintings and item
+frames. Farmland in a claim is never trampled to dirt, whoever falls on it. Buckets are guarded where they fill or empty; nothing is placed against a claim's border from outside (a
 block, fire, a spawn egg, an armour stand, a boat, a lily pad); a dispenser does nothing to the block in front of it in another's
 claim; lava outside a claim lights none of its blocks (lava 4 or more blocks inside still lights its owner's). A
 projectile of someone not trusted (an arrow, a trident, a snowball, a pearl, a potion, a fire charge) does nothing in
