@@ -47,7 +47,7 @@ use std::{
 
 /// The mod's id, name and version.
 pub const NAME: &str = "SMP";
-pub const VERSION: &str = "0.41.0";
+pub const VERSION: &str = "0.42.0";
 
 /// `config.json` in `world/horizon-smp/`, written with its defaults the
 /// first time, and again with the keys a newer version adds (values kept).
@@ -419,7 +419,7 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
     {
         loaders.reconcile_slots(|who| places.active_seconds(who));
     }
-    Smp {
+    let mut smp = Smp {
         market_menus: trading::load_menus(&dir),
         dir,
         economy,
@@ -455,7 +455,9 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
         host_recipes_loaded,
         sell_boxes: Default::default(),
         region: RegionQueue::default(),
-    }
+    };
+    teams::sync_trust(&mut smp);
+    smp
 }
 
 /// The SMP's state, opened for the world in `dir` on first use (the files
@@ -2118,6 +2120,57 @@ fn read_chunk_unlocked(
     Some(ground)
 }
 
+/// Run only on a policy change. Never delete homes based on missing or temporarily suspended trust.
+fn reconcile_homes(smp: &mut Smp) {
+    let (Ok(claims), Ok(teams)) = (&mut smp.claims, &mut smp.teams) else {
+        return;
+    };
+    if !smp.switches.on(Part::Claims) || !claims.config.enabled || !claims.take_homes_dirty() {
+        return;
+    }
+    let suspended = (!smp.team_trust_on).then(|| teams.trust_pairs());
+    let keep = |who, at: &Place| {
+        claims.allows_home(who, at)
+            || suspended.as_ref().is_some_and(|pairs| {
+                claims
+                    .owner(&at.dimension, at.x.floor() as i32, at.z.floor() as i32)
+                    .is_some_and(|owner| pairs.contains(&(owner, who)))
+            })
+    };
+    if let Ok(places) = &mut smp.places {
+        places.retain_homes(keep);
+    }
+    teams.retain_homes(keep);
+}
+
+fn home_refusal(smp: &Smp, players: &[NativeServerPlayer], who: u128, line: &str) -> Option<Out> {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("sethome"), Some("help")) => return None,
+        (Some("sethome"), _) | (Some("team"), Some("sethome")) => {}
+        _ => return None,
+    }
+    let Ok(claims) = &smp.claims else {
+        return Some(Out::Error(
+            "Claim permissions are unavailable. Try again later.".into(),
+        ));
+    };
+    // Use the same roster snapshot as the home commands.
+    let at = player_place(players.iter().find(|p| p.uuid == who)?);
+    (!claims.allows_home(who, &at)).then(|| {
+        Out::Error("Only the owner and trusted players can set homes in this claim.".into())
+    })
+}
+
+fn player_place(p: &NativeServerPlayer) -> Place {
+    Place {
+        dimension: p.dimension.clone(),
+        x: p.position[0],
+        y: p.position[1],
+        z: p.position[2],
+    }
+}
+
 /// The players on, as the places see them.
 fn bodies(players: &[NativeServerPlayer]) -> Vec<Body> {
     players
@@ -2125,12 +2178,7 @@ fn bodies(players: &[NativeServerPlayer]) -> Vec<Body> {
         .map(|p| Body {
             uuid: p.uuid,
             name: p.name.clone(),
-            at: Place {
-                dimension: p.dimension.clone(),
-                x: p.position[0],
-                y: p.position[1],
-                z: p.position[2],
-            },
+            at: player_place(p),
             health: p.health,
         })
         .collect()
@@ -2377,7 +2425,9 @@ pub(crate) fn perform(
         });
     let line = resolved.as_deref().unwrap_or(line);
     let mut admin = Vec::new();
-    let out = if word == "chunkloader" {
+    let out = if let Some(reason) = home_refusal(smp, &players, me.uuid, line) {
+        vec![reason]
+    } else if word == "chunkloader" {
         loaders::command(game, smp, me.uuid)
     } else if smp_teams::handles(line) {
         teams::command(game, smp, &me, &players, &hidden, now, line)
@@ -2620,6 +2670,9 @@ pub(crate) fn perform(
             )],
         }
     };
+    if matches!(word, "claim" | "untrust") {
+        reconcile_homes(smp);
+    }
     act(game, smp, acts);
     drop(guard);
     *ran = true;
@@ -4240,6 +4293,7 @@ fn switched(
     }
     // Team claim trust and friendly-fire follow the switch (the chat box too: `refresh_commands` above).
     teams::sync_trust(smp);
+    reconcile_homes(smp);
     BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
     out
 }
@@ -5512,6 +5566,7 @@ fn claim_settings_clicked(game: &mut Game<'_>, smp: &mut Smp, uuid: u128, slot: 
         );
     }
     let items = claim_settings_items(game, claims, uuid);
+    reconcile_homes(smp);
     game.native_set_menu_items(uuid, items);
 }
 
@@ -6672,6 +6727,17 @@ pub(crate) fn tick(game: &mut Game<'_>) {
     {
         let _span = crate::spans::guard("smp_places");
         let (o, go) = if places_on {
+            p.check_home_trips(
+                |who, at| smp.claims.as_ref().is_ok_and(|c| c.allows_home(who, at)),
+                |who, serial, name, at| {
+                    smp.team_trust_on
+                        && smp
+                            .teams
+                            .as_ref()
+                            .is_ok_and(|t| t.still_team_home(who, serial, name, at))
+                },
+                &mut out,
+            );
             p.tick(&bodies(&players), now)
         } else {
             Default::default()

@@ -407,6 +407,13 @@ impl MenuHost {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
+        for on in [false, true] {
+            ids.extend(
+                smp_claim_settings::layout(&|_| on)
+                    .into_iter()
+                    .map(|cell| cell.item.to_owned()),
+            );
+        }
         ids.extend((0..40).map(|i| format!("minecraft:test_ingot_{i:02}")));
         for cat in &smp.shop_config.categories {
             ids.insert(cat.icon.clone());
@@ -1663,6 +1670,162 @@ fn check_auction_controls(host: &mut MenuHost) {
     host.click(45);
     assert_eq!(auction_page(), original);
     host.reset();
+}
+
+#[test]
+fn restricting_homes_prunes_offline_visitors_and_checks_the_last_source_of_trust() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = audit_path().with_extension("claim-homes");
+    let owner = uuid_string(DUCKY);
+    let guest = uuid_string(MOTCH);
+    let outsider = uuid_string(3);
+    let at = Place {
+        dimension: smp_places::OVERWORLD.into(),
+        x: -0.5,
+        y: 70.0,
+        z: 0.0,
+    };
+    let other = Place {
+        dimension: "minecraft:the_nether".into(),
+        ..at.clone()
+    };
+    let free = Place {
+        x: 0.5,
+        ..at.clone()
+    };
+    smp_store::save_json(
+        &dir.join("claims.json"),
+        &json!({
+            "chunks":{"minecraft:overworld -1 0":owner},
+            "trust":{&owner:[guest]}
+        }),
+    )
+    .unwrap();
+    smp_store::save_json(
+        &dir.join("places.json"),
+        &json!({"homes":{
+            &owner:{"mine":at}, &guest:{"base":at}, &outsider:{"old":at,"safe":other,"free":free}
+        }}),
+    )
+    .unwrap();
+    smp_store::save_json(
+        &dir.join("teams.json"),
+        &json!({
+            "trust_team":[owner],
+            "teams":{"reds":{"name":"Reds","owner":owner,"members":[owner,guest],
+            "homes":{"farm":{"by":guest,"place":at},"old":{"by":outsider,"place":at}}}}
+        }),
+    )
+    .unwrap();
+    let mut smp = fixture();
+    smp.claims = Claims::open(&dir, Default::default());
+    smp.teams = Teams::open(&dir, Default::default());
+    smp.places = Places::open(&dir, Default::default());
+    teams::sync_trust(&mut smp);
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    host.command("claim settings");
+    assert!(host.name(25).contains("Set homes"));
+    host.click(25);
+    host.dismiss();
+    with_smp(|s| assert_eq!(s.places.as_ref().unwrap().homes_of(3).len(), 2));
+    host.run("claim");
+    with_smp(|s| {
+        let p = s.places.as_ref().unwrap();
+        assert_eq!(p.homes_of(3), vec![("safe".into(), other)]);
+        assert_eq!(p.homes_of(DUCKY).len(), 1);
+        assert_eq!(p.homes_of(MOTCH).len(), 1);
+        assert_eq!(
+            s.teams.as_ref().unwrap().homes_of("reds").unwrap().2.len(),
+            1
+        );
+    });
+    host.run("untrust Motch");
+    with_smp(|s| assert_eq!(s.places.as_ref().unwrap().homes_of(MOTCH).len(), 1));
+    host.run("claim trust-team false");
+    with_smp(|s| {
+        s.places.as_mut().unwrap().save(0).unwrap();
+        s.teams.as_mut().unwrap().save().unwrap();
+    });
+    let places = Places::open(&dir, Default::default()).unwrap();
+    let teams = Teams::open(&dir, Default::default()).unwrap();
+    assert!(places.homes_of(MOTCH).is_empty());
+    assert!(teams.homes_of("reds").unwrap().2.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = audit_path().with_extension("home-trips");
+    smp_store::save_json(
+        &dir.join("claims.json"),
+        &json!({
+            "chunks":{"minecraft:overworld 0 0":uuid_string(MOTCH)}
+        }),
+    )
+    .unwrap();
+    let mut smp = fixture();
+    smp.claims = Claims::open(&dir, Default::default());
+    smp.teams = Teams::open(&dir, Default::default());
+    smp.places = Places::open(&dir, Default::default());
+    teams::sync_trust(&mut smp);
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    host.run("team create Reds");
+    host.run("sethome");
+    host.run("team sethome base");
+    host.run("team home base");
+    with_smp(|s| {
+        assert_eq!(s.places.as_ref().unwrap().homes_of(DUCKY).len(), 1);
+        assert_eq!(s.places.as_ref().unwrap().pending.len(), 1);
+        assert!(!s.claims.as_mut().unwrap().flip(MOTCH, Toggle::Homes));
+        reconcile_homes(s);
+    });
+    for line in ["sethome", "sethome farm", "team sethome base"] {
+        host.run(line);
+        assert!(
+            host.chat
+                .last()
+                .unwrap()
+                .plain()
+                .contains("trusted players")
+        );
+    }
+    with_smp(|s| {
+        let p = s.places.as_mut().unwrap();
+        assert!(p.homes_of(DUCKY).is_empty());
+        assert!(
+            s.teams
+                .as_ref()
+                .unwrap()
+                .homes_of("reds")
+                .unwrap()
+                .2
+                .is_empty()
+        );
+        let teams = s.teams.as_ref().unwrap();
+        let claims = s.claims.as_ref().unwrap();
+        p.check_home_trips(
+            |who, at| claims.allows_home(who, at),
+            |who, serial, name, at| teams.still_team_home(who, serial, name, at),
+            &mut Vec::new(),
+        );
+        assert!(p.pending.is_empty());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

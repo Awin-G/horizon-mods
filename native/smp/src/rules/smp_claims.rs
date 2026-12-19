@@ -147,6 +147,7 @@ pub struct Claims {
     path: PathBuf,
     data: Data,
     changed: bool,
+    homes_dirty: bool,
     /// `data.chunks` by dimension, then (chunk x, chunk z): asked on every
     /// fluid flow, so a lookup allocates nothing.
     owners: HashMap<String, HashMap<(i32, i32), u128>>,
@@ -232,6 +233,7 @@ impl Claims {
             path,
             data,
             changed: false,
+            homes_dirty: true,
             owners,
             trusted,
             flipped,
@@ -310,6 +312,19 @@ impl Claims {
         Ok(())
     }
 
+    /// Persistent homes require actual trust, independent of temporary staff privileges.
+    pub fn allows_home(&self, who: u128, at: &Place) -> bool {
+        let (cx, cz) = chunk_of(at);
+        !self.config.enabled
+            || self.chunk_owner(&at.dimension, cx, cz).is_none_or(|owner| {
+                owner == who || self.trusts(owner, who) || self.allows(owner, Toggle::Homes)
+            })
+    }
+
+    pub fn take_homes_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.homes_dirty)
+    }
+
     /// Who holds the chunk of this block, if anyone.
     pub fn owner(&self, dimension: &str, x: i32, z: i32) -> Option<u128> {
         self.chunk_owner(dimension, x >> 4, z >> 4)
@@ -371,6 +386,7 @@ impl Claims {
     /// kept in `claims.json`.
     pub fn flip(&mut self, owner: u128, toggle: Toggle) -> bool {
         let on = !self.allows(owner, toggle);
+        self.homes_dirty |= toggle == Toggle::Homes && !on;
         let key = smp_store::uuid_string(owner);
         let bits = self.flipped.entry(owner).or_insert(0);
         let set = self.data.settings.entry(key.clone()).or_default();
@@ -468,6 +484,7 @@ impl Claims {
 
     /// Replaces the pairs the teams trust (empty: none, as while teams are off).
     pub fn set_team_trust(&mut self, pairs: HashSet<(u128, u128)>) {
+        self.homes_dirty |= !self.team_trusted.is_subset(&pairs);
         self.team_trusted = pairs;
     }
 
@@ -773,6 +790,7 @@ impl Claims {
                         self.data.chunks.insert(key(here, cx, cz), me_key);
                         let chunks = self.owners.entry(here.to_owned()).or_default();
                         chunks.insert((cx, cz), me.uuid);
+                        self.homes_dirty |= !self.allows(me.uuid, Toggle::Homes);
                         self.changed = true;
                         vec![smp_style::ok(format!(
                             "Claimed this chunk ({blocks}), {} of {limit}. /trust <player> lets a friend build.",
@@ -890,6 +908,7 @@ impl Claims {
                         self.data.trust.remove(&me_key);
                     }
                     self.changed |= changed;
+                    self.homes_dirty |= changed && command == "untrust";
                     vec![match (command, changed) {
                         ("trust", true) => smp_style::ok(format!(
                             "{name} may now build and open things on your land."
@@ -2016,7 +2035,7 @@ mod tests {
         c.check(&player(B, 0), OW, [5, 64, 5], need, &name_of, now) == Ok(())
     }
 
-    const VISITOR: [Toggle; 13] = [
+    const VISITOR: [Toggle; 14] = [
         Toggle::BreakBlocks,
         Toggle::PlaceBlocks,
         Toggle::Doors,
@@ -2030,29 +2049,25 @@ mod tests {
         Toggle::Frames,
         Toggle::Vehicles,
         Toggle::Trading,
+        Toggle::Homes,
     ];
 
     #[test]
     fn each_visitor_toggle_opens_only_its_own_action() {
         let d = dir();
         let mut c = alex_land(&d);
-        // Without settings every visitor action is refused but trading, as before settings.
+        let open = |t| matches!(t, Toggle::Trading | Toggle::Homes);
         for t in VISITOR {
-            assert_eq!(
-                steve_may(&mut c, &[t]),
-                t == Toggle::Trading,
-                "{t:?} default"
-            );
+            assert_eq!(steve_may(&mut c, &[t]), open(t), "{t:?} default");
         }
-        for on in VISITOR.into_iter().filter(|t| *t != Toggle::Trading) {
+        for on in VISITOR.into_iter().filter(|t| !open(*t)) {
             assert!(c.flip(A, on));
             for t in VISITOR {
-                let want = t == on || t == Toggle::Trading;
+                let want = t == on || open(t);
                 assert_eq!(steve_may(&mut c, &[t]), want, "{on:?} on, asking {t:?}");
             }
             assert!(!c.flip(A, on));
         }
-        // Trading is the one that starts on.
         assert!(!c.flip(A, Toggle::Trading));
         assert!(!steve_may(&mut c, &[Toggle::Trading]));
         let _ = std::fs::remove_dir_all(d);

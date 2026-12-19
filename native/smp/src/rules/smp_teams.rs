@@ -103,7 +103,11 @@ struct Invite {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     /// A teleport to a team home, through the places.
-    Go { place: Place, what: String },
+    Go {
+        place: Place,
+        name: String,
+        team: u64,
+    },
     /// An invitation for `to`, with the buttons to answer it.
     Invite {
         to: u128,
@@ -223,6 +227,25 @@ impl Teams {
             trust_changed: true,
             next_serial,
         })
+    }
+
+    pub fn retain_homes(&mut self, allowed: impl Fn(u128, &Place) -> bool) {
+        for team in self.data.teams.values_mut() {
+            let before = team.homes.len();
+            team.homes.retain(|_, home| {
+                smp_store::parse_uuid(&home.by).is_none_or(|by| allowed(by, &home.place))
+            });
+            self.changed |= before != team.homes.len();
+        }
+    }
+
+    pub fn still_team_home(&self, who: u128, serial: u64, name: &str, at: &Place) -> bool {
+        self.of
+            .get(&who)
+            .and_then(|k| self.data.teams.get(k))
+            .is_some_and(|team| {
+                team.serial == serial && team.homes.get(name).is_some_and(|h| h.place == *at)
+            })
     }
 
     /// Writes `teams.json` when something changed.
@@ -1013,7 +1036,8 @@ impl Teams {
                     Some(h) => {
                         acts.push(Act::Go {
                             place: h.place.clone(),
-                            what: format!("team home \"{name}\""),
+                            name,
+                            team: team.serial,
                         });
                         Vec::new()
                     }
