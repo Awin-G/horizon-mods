@@ -356,7 +356,7 @@ pub fn xray_alert_text(
         .append(styled(player_name, "white", true))
         .append(styled(
             &format!(
-                " ({}) CUSUM {:.1} · {} buried · {} blk/v · {x} {y} {z} ",
+                " ({}) score {:.1} · {} buried · {} blocks per vein · {x} {y} {z} ",
                 alert.dimension.short(),
                 alert.cusum,
                 alert.buried_veins,
@@ -368,121 +368,172 @@ pub fn xray_alert_text(
         .append(tp_button(alert.dimension, alert.position, same_dim))
 }
 
+fn evidence(label: &str, detail: String, review: bool) -> Text {
+    let mut line = styled(label, if review { "yellow" } else { "gray" }, false);
+    line.style.hover = Some(TextHover::Text(Box::new(Text::literal(detail))));
+    line
+}
+
+fn review_reasons(rec: &crate::xray::PlayerRecord, threshold: f64, now: i64) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    if rec.peak_cusum() > 0.0 && rec.peak_cusum() >= threshold {
+        reasons.push("frequent buried finds");
+    }
+    if rec.overworld.pattern.crossed() || rec.nether.pattern.crossed() {
+        reasons.push("buried vein pattern");
+    }
+    if rec.decisions.review() {
+        reasons.push("wall choices");
+    }
+    if rec.aim.repeated(now) {
+        reasons.push("repeated aim");
+    }
+    reasons
+}
+
 fn format_dim_line(
     dim: crate::xray::Dimension,
     score: &crate::xray::DimScore,
     viewer_dim: Option<&str>,
+    threshold: f64,
 ) -> Text {
-    let rpb = score
-        .blocks_per_buried_vein()
-        .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
-    let score_color = if score.max_cusum >= 15.0 {
-        "red"
-    } else if score.max_cusum >= 8.0 {
-        "yellow"
-    } else {
-        "green"
+    let ore = match dim {
+        crate::xray::Dimension::Overworld => "Diamond",
+        crate::xray::Dimension::Nether => "Ancient debris",
     };
-    let mut line = styled(&format!("  {}: ", dim.short()), "gray", false)
-        .append(styled(
-            &format!("CUSUM {:.1}", score.cusum),
-            score_color,
-            true,
-        ))
-        .append(styled(
-            &format!(
-                " (peak {:.1}) · buried {} · exposed {} · {} blk/v ({} blocks)",
-                score.max_cusum, score.buried_veins, score.exposed_veins, rpb, score.rock_broken
-            ),
-            "gray",
-            false,
-        ));
+    let mut detail = format!(
+        "Buried vein score (CUSUM)\nNow {:.1} · Peak {:.1} · Alert {:.1}\n{} rock blocks mined",
+        score.cusum, score.max_cusum, threshold, score.rock_broken
+    );
+    if let Some(rate) = score.blocks_per_buried_vein() {
+        detail.push_str(&format!("\n{rate:.1} blocks per buried vein"));
+    }
     if !score.pattern.empty() {
-        let color = if score.pattern.crossed() {
-            "gold"
-        } else {
-            "gray"
-        };
-        line = line.append(styled(
-            &format!(
-                " · buried review {:.1}/{:.0} bits",
-                score.pattern.peak_bits,
-                crate::xray::pattern::REVIEW_BITS
-            ),
-            color,
-            false,
+        detail.push_str(&format!(
+            "\nTerrain review {:.1}/{:.0} bits",
+            score.pattern.peak_bits,
+            crate::xray::pattern::REVIEW_BITS
         ));
     }
+    let mut line = evidence(
+        &format!(
+            "{ore} · {} buried · {} exposed · peak {:.1}",
+            score.buried_veins, score.exposed_veins, score.max_cusum
+        ),
+        detail,
+        score.max_cusum >= threshold || score.pattern.crossed(),
+    );
     if let Some(last) = &score.last_vein {
-        let [x, y, z] = last.position;
         let same = viewer_dim.is_some_and(|d| d == last.dimension.id());
-        line = line
-            .append(styled(&format!(" · last {x} {y} {z} "), "dark_gray", false))
-            .append(tp_button(last.dimension, last.position, same));
+        line =
+            line.append(Text::literal(" "))
+                .append(tp_button(last.dimension, last.position, same));
     }
     line
 }
 
-fn decision_lines(report: &crate::decision::Report, now: i64) -> Vec<Text> {
+fn mining_details(rec: &crate::xray::PlayerRecord, now: i64) -> Vec<Text> {
     let mut lines = Vec::new();
-    if report.score.all.trials > 0 || report.side.all.trials > 0 {
-        let score = if report.side.peak_bits > report.score.peak_bits {
-            &report.side
-        } else {
-            &report.score
-        };
-        let line = format!(
-            "Blind choices · {}/{} toward ore · side walls {}/{} · {:.1} peak bits · review at {:.0}",
-            report.score.all.wins,
-            report.score.all.trials,
-            report.side.all.wins,
-            report.side.all.trials,
+    let report = &rec.decisions;
+    let all = &report.score.all;
+    let side = &report.side.all;
+    if all.trials > 0 || side.trials > 0 {
+        let mut detail = format!(
+            "Comparable walls with one concealed vein\nAll walls · {}/{} toward ore\nSide walls · {}/{} toward ore\nPeak {:.1}/{:.0} bits for review",
+            all.wins,
+            all.trials,
+            side.wins,
+            side.trials,
             report.peak_bits(),
             crate::decision::REVIEW_BITS
         );
-        lines.push(styled(
-            &line,
-            if report.review() { "yellow" } else { "gray" },
-            false,
-        ));
-        if let Some((ore, process)) = score
-            .ores
-            .iter()
-            .max_by(|a, b| a.1.value().total_cmp(&b.1.value()))
-        {
-            let line = format!(
-                "{} · {}/{} chosen · model allowance {:.1}",
-                ore.label(),
-                process.wins,
-                process.trials,
-                process.expected
-            );
-            lines.push(styled(&line, "gray", false));
-        }
         for example in &report.recent {
             let [x, y, z] = example.wall;
             let minutes = now.saturating_sub(example.time).max(0) / 60_000;
-            let line = format!(
-                "Peak choice · {} · 1 of {} walls · {} {x} {y} {z} · {minutes}m ago",
+            detail.push_str(&format!(
+                "\n{} · {} ({} choices) · {} {x} {y} {z} · {minutes}m ago",
                 example.ore.label(),
+                if example.chosen {
+                    "chose ore wall"
+                } else {
+                    "missed ore wall"
+                },
                 example.arms,
                 example.dim.short()
-            );
-            lines.push(styled(&line, "gray", false));
+            ));
         }
+        let (label, sample) = if report.side.peak_bits > report.score.peak_bits || all.trials == 0 {
+            ("Side walls", side)
+        } else {
+            ("Wall choices", all)
+        };
+        lines.push(evidence(
+            &format!(
+                "{label} · {} of {} toward hidden ore",
+                sample.wins, sample.trials
+            ),
+            detail,
+            report.review(),
+        ));
     }
-    for route in &report.approaches {
-        let minutes = now.saturating_sub(route.time).max(0) / 60_000;
-        let [x, y, z] = route.start;
-        let [a, b, c] = route.end;
-        let line = format!(
-            "Unscored route · {} · {} {x} {y} {z} → {a} {b} {c} · {} rocks · {}° off at start · {minutes}m ago",
-            route.ore.label(),
-            route.dim.short(),
-            route.rocks,
-            route.angle
-        );
-        lines.push(styled(&line, "gray", false));
+    if let Some(last) = report.approaches.front() {
+        let mut detail = String::from("Recent routes · excluded from scoring");
+        for route in &report.approaches {
+            let [x, y, z] = route.start;
+            let [a, b, c] = route.end;
+            let minutes = now.saturating_sub(route.time).max(0) / 60_000;
+            detail.push_str(&format!(
+                "\n{} · {} {x} {y} {z} → {a} {b} {c}\n{} rocks · {}° off at start · {minutes}m ago",
+                route.ore.label(),
+                route.dim.short(),
+                route.rocks,
+                route.angle
+            ));
+        }
+        lines.push(evidence(
+            &format!(
+                "Last route · {} through {} blocks · unscored",
+                last.ore.label(),
+                last.rocks
+            ),
+            detail,
+            false,
+        ));
+    }
+    if !rec.aim.empty() {
+        let finds = rec
+            .aim
+            .finds
+            .iter()
+            .map(|(ore, count)| format!("{} {count}", ore.label()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut detail = format!("Ore finds\n{finds}");
+        let mut hour = 0;
+        for hit in rec.aim.recent.iter().rev() {
+            let [x, y, z] = hit.pos;
+            let age = now.saturating_sub(hit.time);
+            if (0..=3_600_000).contains(&age) {
+                hour += 1;
+            }
+            detail.push_str(&format!(
+                "\n{} · {x} {y} {z} · {}m ago\n{}° turn · {:.1}° mean error",
+                hit.ore.label(),
+                age.max(0) / 60_000,
+                hit.turn,
+                f64::from(hit.error_tenths) / 10.0
+            ));
+        }
+        let count = if hour == 3 {
+            "3+".to_string()
+        } else {
+            hour.to_string()
+        };
+        lines.push(evidence(
+            &format!("Aim matches in the last hour · {count}"),
+            detail,
+            rec.aim.repeated(now),
+        ));
     }
     lines
 }
@@ -536,226 +587,128 @@ fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation
         return;
     }
 
+    let now = crate::store::now_ms();
     if let Some(n) = name {
         let Some((uuid, shown)) = state::find_player(host, n) else {
             actor.answer(host, "unknown-player", &[("player", n)]);
             return;
         };
-        let rec = state::with(|s| s.xray.record(uuid).cloned()).flatten();
-        let Some(rec) = rec else {
+        let report = state::with(|s| {
+            s.xray
+                .record(uuid)
+                .cloned()
+                .map(|r| (r, s.config.xray.alert_threshold))
+        })
+        .flatten();
+        let Some((rec, threshold)) = report else {
             actor.say(
                 host,
                 styled(&format!("{shown} has no mining data yet."), "gray", false),
             );
             return;
         };
-        actor.say(
-            host,
-            styled("X-Ray Report — ", "gold", true).append(styled(&shown, "white", true)),
-        );
-        actor.say(
-            host,
-            format_dim_line(
-                crate::xray::Dimension::Overworld,
-                &rec.overworld,
-                viewer_dim.as_deref(),
-            ),
-        );
-        actor.say(
-            host,
-            format_dim_line(
-                crate::xray::Dimension::Nether,
-                &rec.nether,
-                viewer_dim.as_deref(),
-            ),
-        );
-        for line in decision_lines(&rec.decisions, crate::store::now_ms()) {
-            actor.say(host, line);
-        }
-        if !rec.aim.empty() {
-            let counts = rec
-                .aim
-                .finds
-                .iter()
-                .map(|(ore, count)| format!("{} {count}", ore.label()))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            actor.say(
-                host,
-                styled("Ore finds  ", "gold", true).append(styled(&counts, "gray", false)),
-            );
-            let now = crate::store::now_ms();
-            for hit in rec.aim.recent.iter().rev() {
-                let [x, y, z] = hit.pos;
-                let minutes = now.saturating_sub(hit.time).max(0) / 60_000;
-                let line = format!(
-                    "Aim review · {} · {minutes}m ago · {x} {y} {z} · {}° turn · {:.1}° mean error",
-                    hit.ore.label(),
-                    hit.turn,
-                    f64::from(hit.error_tenths) / 10.
-                );
-                actor.say(host, styled(&line, "gray", false));
+        let reasons = review_reasons(&rec, threshold, now);
+        let mut lines = Vec::new();
+        for (dim, score) in [
+            (crate::xray::Dimension::Overworld, &rec.overworld),
+            (crate::xray::Dimension::Nether, &rec.nether),
+        ] {
+            if score.rock_broken > 0
+                || score.last_vein.is_some()
+                || score.max_cusum > 0.0
+                || score.exposed_veins > 0
+                || score.buried_veins > 0
+                || !score.pattern.empty()
+            {
+                lines.push(format_dim_line(
+                    dim,
+                    score,
+                    viewer_dim.as_deref(),
+                    threshold,
+                ));
             }
         }
+        lines.extend(mining_details(&rec, now));
+        if lines.is_empty() {
+            actor.say(
+                host,
+                styled(&format!("{shown} has no mining data yet."), "gray", false),
+            );
+            return;
+        }
+        let status = if reasons.is_empty() {
+            "No review threshold reached".into()
+        } else {
+            format!("Review · {}", reasons.join(", "))
+        };
+        actor.say(
+            host,
+            styled(&shown, "white", true).append(styled(
+                &format!(" · {status}"),
+                if reasons.is_empty() { "gray" } else { "yellow" },
+                false,
+            )),
+        );
+        for line in lines {
+            actor.say(host, line);
+        }
+        actor.say(
+            host,
+            styled("Hover for mining details.", "dark_gray", false),
+        );
         return;
     }
-
-    let now = crate::store::now_ms();
-    let buried = state::with(|s| {
-        let mut names: Vec<_> = s
+    let (review, ranked) = state::with(|s| {
+        let mut review = Vec::new();
+        for (id, rec) in &s.xray.players {
+            let reasons = review_reasons(rec, s.config.xray.alert_threshold, now);
+            if !reasons.is_empty() {
+                let name: &str = if rec.name.is_empty() { id } else { &rec.name };
+                review.push((name.to_owned(), reasons.join(", ")));
+            }
+        }
+        review.sort_unstable();
+        let ranked = s
             .xray
-            .players
-            .values()
-            .filter(|r| r.overworld.pattern.crossed() || r.nether.pattern.crossed())
-            .map(|r| r.name.clone())
-            .collect();
-        names.sort();
-        names.truncate(15);
-        names
-    })
-    .unwrap_or_default();
-    if !buried.is_empty() {
-        actor.say(
-            host,
-            styled("Buried vein review  ", "gold", true).append(styled(
-                &buried.join(", "),
-                "white",
-                false,
-            )),
-        );
-    }
-    let decisions = state::with(|s| {
-        let mut rows: Vec<_> = s
-            .xray
-            .players
-            .values()
-            .filter(|r| r.decisions.review())
-            .map(|r| (r.decisions.peak_bits(), r.name.clone()))
-            .collect();
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        rows.into_iter()
-            .take(15)
-            .map(|(bits, name)| format!("{name} ({bits:.1})"))
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-    if !decisions.is_empty() {
-        actor.say(
-            host,
-            styled("Blind choice review · peak bits  ", "gold", true).append(styled(
-                &decisions.join(", "),
-                "white",
-                false,
-            )),
-        );
-    }
-    let review = state::with(|s| {
-        let mut names: Vec<_> = s
-            .xray
-            .players
-            .values()
-            .filter(|r| r.aim.repeated(now))
-            .map(|r| r.name.clone())
-            .collect();
-        names.sort();
-        names.truncate(15);
-        names
-    })
-    .unwrap_or_default();
-    if !review.is_empty() {
-        actor.say(
-            host,
-            styled("Aim review · 3+ matches in 1h  ", "gold", true).append(styled(
-                &review.join(", "),
-                "white",
-                false,
-            )),
-        );
-    }
-    let rows: Vec<(String, crate::xray::PlayerRecord)> = state::with(|s| {
-        s.xray
             .ranked()
             .into_iter()
-            .take(15)
-            .map(|(u, r)| (u.to_owned(), r.clone()))
-            .collect()
+            .take(5)
+            .map(|(id, r)| {
+                let name = if r.name.is_empty() { id } else { &r.name };
+                format!("{name} {:.1}", r.peak_cusum())
+            })
+            .collect::<Vec<_>>();
+        (review, ranked)
     })
     .unwrap_or_default();
-    if rows.is_empty() {
+    let heading = if review.is_empty() {
+        "X-Ray · No review thresholds reached".to_owned()
+    } else {
+        format!("X-Ray · {} to review", review.len())
+    };
+    actor.say(host, styled(&heading, "gold", true));
+    for (name, reason) in review {
+        let mut row = styled(&name, "white", true);
+        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            row.style.click = Some(TextClick::RunCommand(format!("/staff xray {name}")));
+            row.style.hover = Some(TextHover::Text(Box::new(Text::literal(
+                "Open mining report",
+            ))));
+        }
         actor.say(
             host,
-            styled(
-                "No players have buried-vein CUSUM scores yet.",
-                "gray",
-                false,
-            ),
+            row.append(styled(&format!(" · {reason}"), "yellow", false)),
         );
-        return;
     }
-    actor.say(
-        host,
-        styled("X-Ray Monitor (Buried-Vein CUSUM)", "gold", true),
-    );
-    for (uuid_str, rec) in rows {
-        let shown = if !rec.name.is_empty() {
-            rec.name.clone()
-        } else {
-            uuid_str.clone()
-        };
-        let (dim, score) = if rec.nether.max_cusum > rec.overworld.max_cusum {
-            (crate::xray::Dimension::Nether, &rec.nether)
-        } else {
-            (crate::xray::Dimension::Overworld, &rec.overworld)
-        };
-        let rpb = score
-            .blocks_per_buried_vein()
-            .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
-        let color = if score.max_cusum >= 15.0 {
-            "red"
-        } else if score.max_cusum >= 8.0 {
-            "yellow"
-        } else {
-            "green"
-        };
-        let mut line = styled("  ", "gray", false)
-            .append(styled(&shown, "white", true))
-            .append(styled(&format!(" ({}) ", dim.short()), "dark_gray", false))
-            .append(styled(&format!("{:.1}", score.max_cusum), color, true))
-            .append(styled(
-                &format!(
-                    " (now {:.1}) · {} buried · {} blk/v",
-                    score.cusum, score.buried_veins, rpb
-                ),
-                "gray",
+    if !ranked.is_empty() {
+        actor.say(
+            host,
+            styled("Peak buried scores · ", "gray", false).append(styled(
+                &ranked.join(" · "),
+                "white",
                 false,
-            ));
-        if !score.pattern.empty() {
-            let color = if score.pattern.crossed() {
-                "gold"
-            } else {
-                "gray"
-            };
-            line = line.append(styled(
-                &format!(
-                    " · buried review {:.1}/{:.0} bits",
-                    score.pattern.peak_bits,
-                    crate::xray::pattern::REVIEW_BITS
-                ),
-                color,
-                false,
-            ));
-        }
-        if let Some(last) = &score.last_vein {
-            let same = viewer_dim
-                .as_deref()
-                .is_some_and(|d| d == last.dimension.id());
-            line = line.append(Text::literal(" ")).append(tp_button(
-                last.dimension,
-                last.position,
-                same,
-            ));
-        }
-        actor.say(host, line);
+            )),
+        );
     }
 }
 
@@ -867,7 +820,7 @@ fn send_help(host: &mut dyn ServerHost) {
             "/staff xray [player]",
             "/staff xray",
             true,
-            "inspect live Buried-Vein CUSUM X-ray scores",
+            "review mining patterns and buried finds",
         ),
         (
             "/staff xray reset <player>",
@@ -934,5 +887,33 @@ pub fn open_menus(host: &mut dyn ServerHost) {
     }
     for (viewer, page) in ready {
         menu::open_reports(host, viewer, page);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn one_report_collects_every_crossing_and_respects_the_configured_threshold() {
+        let mut rec = crate::xray::PlayerRecord::default();
+        rec.nether.max_cusum = 12.0;
+        rec.decisions.score.peak_bits = crate::decision::REVIEW_BITS + 1.0;
+        assert_eq!(
+            review_reasons(&rec, 12.0, 0),
+            ["frequent buried finds", "wall choices"]
+        );
+        assert_eq!(review_reasons(&rec, 15.0, 0), ["wall choices"]);
+    }
+
+    #[test]
+    fn a_single_find_has_detail_without_becoming_a_review() {
+        let mut rec = crate::xray::PlayerRecord::default();
+        assert!(mining_details(&rec, 0).is_empty());
+        rec.aim.finds.insert(crate::aim::Ore::Coal, 1);
+        let lines = mining_details(&rec, 0);
+        assert_eq!(lines.len(), 1);
+        assert!(matches!(lines[0].style.hover, Some(TextHover::Text(_))));
+        assert!(review_reasons(&rec, 15.0, 0).is_empty());
     }
 }

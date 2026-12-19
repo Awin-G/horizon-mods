@@ -95,7 +95,10 @@ at most 2^-20 per player since reset **if the conditional model holds**. A reset
 a new test. Neither a score nor an example establishes guilt. Known routes, team hints,
 unusual geology and repeated mining patterns can violate the model.
 
-`/staff xray` lists crossings for review. The player report keeps three peak decisions
+`/staff xray` shows each player who crossed a threshold once, with the reasons.
+Click a name or run `/staff xray <player>` to open the report. Hover over a row
+for counts, scores and locations. Use [TP] to visit the latest vein.
+The player report keeps three peak decisions
 and three recent unscored routes to mined ores that appeared hidden at the start of
 digging. Route angles use the last sampled view. The server discards pose history after
 30 seconds. Previous visits and unsampled views can explain a route. No automatic action
