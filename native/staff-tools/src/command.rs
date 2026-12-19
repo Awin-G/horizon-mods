@@ -397,6 +397,22 @@ fn format_dim_line(
             "gray",
             false,
         ));
+    if !score.pattern.empty() {
+        let color = if score.pattern.crossed() {
+            "gold"
+        } else {
+            "gray"
+        };
+        line = line.append(styled(
+            &format!(
+                " · buried review {:.1}/{:.0} bits",
+                score.pattern.peak_bits,
+                crate::xray::pattern::REVIEW_BITS
+            ),
+            color,
+            false,
+        ));
+    }
     if let Some(last) = &score.last_vein {
         let [x, y, z] = last.position;
         let same = viewer_dim.is_some_and(|d| d == last.dimension.id());
@@ -405,6 +421,70 @@ fn format_dim_line(
             .append(tp_button(last.dimension, last.position, same));
     }
     line
+}
+
+fn decision_lines(report: &crate::decision::Report, now: i64) -> Vec<Text> {
+    let mut lines = Vec::new();
+    if report.score.all.trials > 0 || report.side.all.trials > 0 {
+        let score = if report.side.peak_bits > report.score.peak_bits {
+            &report.side
+        } else {
+            &report.score
+        };
+        let line = format!(
+            "Blind choices · {}/{} toward ore · side walls {}/{} · {:.1} peak bits · review at {:.0}",
+            report.score.all.wins,
+            report.score.all.trials,
+            report.side.all.wins,
+            report.side.all.trials,
+            report.peak_bits(),
+            crate::decision::REVIEW_BITS
+        );
+        lines.push(styled(
+            &line,
+            if report.review() { "yellow" } else { "gray" },
+            false,
+        ));
+        if let Some((ore, process)) = score
+            .ores
+            .iter()
+            .max_by(|a, b| a.1.value().total_cmp(&b.1.value()))
+        {
+            let line = format!(
+                "{} · {}/{} chosen · model allowance {:.1}",
+                ore.label(),
+                process.wins,
+                process.trials,
+                process.expected
+            );
+            lines.push(styled(&line, "gray", false));
+        }
+        for example in &report.recent {
+            let [x, y, z] = example.wall;
+            let minutes = now.saturating_sub(example.time).max(0) / 60_000;
+            let line = format!(
+                "Peak choice · {} · 1 of {} walls · {} {x} {y} {z} · {minutes}m ago",
+                example.ore.label(),
+                example.arms,
+                example.dim.short()
+            );
+            lines.push(styled(&line, "gray", false));
+        }
+    }
+    for route in &report.approaches {
+        let minutes = now.saturating_sub(route.time).max(0) / 60_000;
+        let [x, y, z] = route.start;
+        let [a, b, c] = route.end;
+        let line = format!(
+            "Unscored route · {} · {} {x} {y} {z} → {a} {b} {c} · {} rocks · {}° off at start · {minutes}m ago",
+            route.ore.label(),
+            route.dim.short(),
+            route.rocks,
+            route.angle
+        );
+        lines.push(styled(&line, "gray", false));
+    }
+    lines
 }
 
 fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation, reset: bool) {
@@ -429,6 +509,7 @@ fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation
             return;
         };
         let cleared = state::with(|s| {
+            s.aim.forget(uuid);
             let had = s.xray.reset(uuid);
             s.save_xray();
             let _ = s.log.append(&crate::log::Entry {
@@ -464,11 +545,7 @@ fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation
         let Some(rec) = rec else {
             actor.say(
                 host,
-                styled(
-                    &format!("{shown} has no underground mining data yet."),
-                    "gray",
-                    false,
-                ),
+                styled(&format!("{shown} has no mining data yet."), "gray", false),
             );
             return;
         };
@@ -492,9 +569,109 @@ fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation
                 viewer_dim.as_deref(),
             ),
         );
+        for line in decision_lines(&rec.decisions, crate::store::now_ms()) {
+            actor.say(host, line);
+        }
+        if !rec.aim.empty() {
+            let counts = rec
+                .aim
+                .finds
+                .iter()
+                .map(|(ore, count)| format!("{} {count}", ore.label()))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            actor.say(
+                host,
+                styled("Ore finds  ", "gold", true).append(styled(&counts, "gray", false)),
+            );
+            let now = crate::store::now_ms();
+            for hit in rec.aim.recent.iter().rev() {
+                let [x, y, z] = hit.pos;
+                let minutes = now.saturating_sub(hit.time).max(0) / 60_000;
+                let line = format!(
+                    "Aim review · {} · {minutes}m ago · {x} {y} {z} · {}° turn · {:.1}° mean error",
+                    hit.ore.label(),
+                    hit.turn,
+                    f64::from(hit.error_tenths) / 10.
+                );
+                actor.say(host, styled(&line, "gray", false));
+            }
+        }
         return;
     }
 
+    let now = crate::store::now_ms();
+    let buried = state::with(|s| {
+        let mut names: Vec<_> = s
+            .xray
+            .players
+            .values()
+            .filter(|r| r.overworld.pattern.crossed() || r.nether.pattern.crossed())
+            .map(|r| r.name.clone())
+            .collect();
+        names.sort();
+        names.truncate(15);
+        names
+    })
+    .unwrap_or_default();
+    if !buried.is_empty() {
+        actor.say(
+            host,
+            styled("Buried vein review  ", "gold", true).append(styled(
+                &buried.join(", "),
+                "white",
+                false,
+            )),
+        );
+    }
+    let decisions = state::with(|s| {
+        let mut rows: Vec<_> = s
+            .xray
+            .players
+            .values()
+            .filter(|r| r.decisions.review())
+            .map(|r| (r.decisions.peak_bits(), r.name.clone()))
+            .collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows.into_iter()
+            .take(15)
+            .map(|(bits, name)| format!("{name} ({bits:.1})"))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    if !decisions.is_empty() {
+        actor.say(
+            host,
+            styled("Blind choice review · peak bits  ", "gold", true).append(styled(
+                &decisions.join(", "),
+                "white",
+                false,
+            )),
+        );
+    }
+    let review = state::with(|s| {
+        let mut names: Vec<_> = s
+            .xray
+            .players
+            .values()
+            .filter(|r| r.aim.repeated(now))
+            .map(|r| r.name.clone())
+            .collect();
+        names.sort();
+        names.truncate(15);
+        names
+    })
+    .unwrap_or_default();
+    if !review.is_empty() {
+        actor.say(
+            host,
+            styled("Aim review · 3+ matches in 1h  ", "gold", true).append(styled(
+                &review.join(", "),
+                "white",
+                false,
+            )),
+        );
+    }
     let rows: Vec<(String, crate::xray::PlayerRecord)> = state::with(|s| {
         s.xray
             .ranked()
@@ -552,6 +729,22 @@ fn xray(host: &mut dyn ServerHost, actor: &Actor, invocation: &CommandInvocation
                 "gray",
                 false,
             ));
+        if !score.pattern.empty() {
+            let color = if score.pattern.crossed() {
+                "gold"
+            } else {
+                "gray"
+            };
+            line = line.append(styled(
+                &format!(
+                    " · buried review {:.1}/{:.0} bits",
+                    score.pattern.peak_bits,
+                    crate::xray::pattern::REVIEW_BITS
+                ),
+                color,
+                false,
+            ));
+        }
         if let Some(last) = &score.last_vein {
             let same = viewer_dim
                 .as_deref()

@@ -98,11 +98,11 @@ pub struct State {
     /// Frozen players to put back at their anchor at the tick's end.
     pub pull_back: Vec<u128>,
     pub lag: LagState,
+    pub aim: crate::aim::Monitor,
     pub xray: XrayState,
     pub xray_dirty: bool,
     pub xray_alerts: Vec<crate::xray::Alert>,
     pub online_names: HashMap<u128, String>,
-    pub block_states: HashMap<mod_api::BlockState, std::sync::Arc<str>>,
     pub ticks: u64,
     /// Incremented once a second on the global tick; each player's region runs its per-second
     /// housekeeping (lost powers, staff-mode restore retry, vanish fire/air) once per epoch.
@@ -165,6 +165,7 @@ impl State {
             anchors: HashMap::new(),
             pull_back: Vec::new(),
             lag: LagState::default(),
+            aim: Default::default(),
             xray: store::read_json(&dir.join("xray.json")).unwrap_or_else(|e| {
                 eprintln!("[staff-tools] {e}");
                 XrayState::default()
@@ -172,7 +173,6 @@ impl State {
             xray_dirty: false,
             xray_alerts: Vec::new(),
             online_names: HashMap::new(),
-            block_states: HashMap::new(),
             ticks: 0,
             second_epoch: 0,
             player_second: HashMap::new(),
@@ -188,8 +188,11 @@ impl State {
     }
 
     pub fn save_xray(&mut self) {
-        self.xray_dirty = false;
-        if let Err(e) = store::write_json(&self.dir.join("xray.json"), &self.xray) {
+        let result = serde_json::to_vec(&self.xray)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| store::write_atomic_private(&self.dir.join("xray.json"), &bytes));
+        self.xray_dirty = result.is_err();
+        if let Err(e) = result {
             eprintln!("[staff-tools] xray.json: {e}");
         }
     }

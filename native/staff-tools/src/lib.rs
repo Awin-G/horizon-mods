@@ -11,9 +11,11 @@
 #![deny(unconditional_recursion)]
 
 mod actions;
+mod aim;
 mod command;
 mod config;
 mod deaths;
+mod decision;
 mod freeze;
 mod invrestore;
 mod invsee;
@@ -196,41 +198,24 @@ impl Hooks for Mod {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
-        if pos[1] > dim.y_max() {
-            return;
-        }
-        let Some((enabled, thresholds, old_str, new_str)) = state::with(|s| {
-            let mut resolve = |st: mod_api::BlockState| -> Option<std::sync::Arc<str>> {
-                if let Some(cached) = s.block_states.get(&st) {
-                    return Some(cached.clone());
-                }
-                let text: std::sync::Arc<str> = level.state_string(st)?.into();
-                s.block_states.insert(st, text.clone());
-                Some(text)
-            };
-            let old = resolve(event.old)?;
-            let new = resolve(event.new)?;
-            let cfg = &s.config.xray;
-            Some((
-                cfg.enabled,
-                crate::xray::Thresholds {
-                    alert_threshold: cfg.alert_threshold,
-                    repeat_step: cfg.repeat_step,
-                    cooldown_ms: cfg.cooldown_seconds.saturating_mul(1000),
-                },
-                old,
-                new,
-            ))
-        })
-        .flatten() else {
+        let Some(cfg) = state::with(|s| s.config.xray.clone()) else {
             return;
         };
-        if !enabled {
+        if !cfg.enabled || (!cfg.aim_enabled && !cfg.decisions_enabled && pos[1] > dim.y_max()) {
             return;
         }
-        let old_id = crate::xray::block_id(&old_str);
-        let new_id = crate::xray::block_id(&new_str);
+        let (Some(old_id), Some(new_id)) =
+            (level.state_block(event.old), level.state_block(event.new))
+        else {
+            return;
+        };
         if old_id == new_id {
+            return;
+        }
+        if cfg.aim_enabled || cfg.decisions_enabled {
+            aim::changed(level, uuid, dim, pos, old_id, new_id, &cfg);
+        }
+        if pos[1] > dim.y_max() {
             return;
         }
         // Player placed a target ore (Silk Touch / build) -> ignore it for future scoring.
@@ -266,10 +251,28 @@ impl Hooks for Mod {
             return;
         }
         if crate::xray::is_underground_rock(dim, old_id) {
+            let thresholds = crate::xray::Thresholds {
+                alert_threshold: cfg.alert_threshold,
+                repeat_step: cfg.repeat_step,
+                cooldown_ms: cfg.cooldown_seconds.saturating_mul(1000),
+            };
             let veins = crate::xray::discover_adjacent_veins(dim, pos, &mut read_block);
-            let now = crate::store::now_ms();
+            let sealed_faces = cfg.buried_review_enabled.then(|| {
+                crate::xray::pattern::sealed_faces(pos, |p| {
+                    level
+                        .block_state(p)
+                        .and_then(|state| level.state_block(state))
+                        .is_none_or(crate::xray::is_solid_opaque_terrain)
+                })
+            });
+            let rock = crate::xray::RockBreak {
+                position: pos,
+                at: crate::store::now_ms(),
+                veins: &veins,
+                sealed_faces,
+            };
             state::with(|s| {
-                let alert = s.xray.rock_break(uuid, dim, pos, now, &veins, thresholds);
+                let alert = s.xray.rock_break(uuid, dim, rock, thresholds);
                 if let Some(name) = s.online_names.get(&uuid).cloned() {
                     s.xray.set_name(uuid, &name);
                 }
@@ -332,7 +335,12 @@ impl Hooks for Mod {
         }
         // Per-second region-local housekeeping: lost-power flight/mode cleanup, staff-mode
         // restore retries, and vanish fire/air protection run in each player's owning region.
-        let Some(epoch) = state::with(|s| s.second_epoch) else {
+        let Some((epoch, sample_tick)) = state::with(|s| {
+            let sample = s.config.xray.enabled
+                && (s.config.xray.aim_enabled || s.config.xray.decisions_enabled)
+                && s.ticks.is_multiple_of(aim::geometry::INTERVAL);
+            (s.second_epoch, sample.then_some(s.ticks))
+        }) else {
             return;
         };
         let local_players: Vec<mod_api::PlayerRef> = host
@@ -342,6 +350,9 @@ impl Hooks for Mod {
             .filter(|&p| state::is_local_player(host, p) && p.level(host) == Some(level))
             .collect();
         for player in local_players {
+            if let Some(tick) = sample_tick {
+                aim::sample(host, player, tick);
+            }
             let uuid = player.uuid();
             let todo = state::with(|s| {
                 if s.player_second.get(&uuid) == Some(&epoch) {
@@ -555,6 +566,7 @@ impl Hooks for Mod {
         };
         let entity = player.entity().id() as i32;
         let Some((vanished, frozen)) = state::with(|s| {
+            s.aim.forget(uuid);
             s.entities.retain(|_, u| *u != uuid);
             s.entities.insert(entity, uuid);
             s.online_names.insert(uuid, name.to_owned());
@@ -634,6 +646,7 @@ impl Hooks for Mod {
     ) {
         let uuid = event.player;
         state::with(|s| {
+            s.aim.forget(uuid);
             s.entities.retain(|_, u| *u != uuid);
             s.online_names.remove(&uuid);
             s.in_mode.remove(&uuid);
@@ -651,6 +664,7 @@ impl Hooks for Mod {
     }
 
     fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
+        state::with(|s| s.aim.forget(event.player));
         invrestore::capture_death(host, event.player, event.cause);
     }
 
@@ -663,6 +677,7 @@ impl Hooks for Mod {
         if let Some(player) = host.player(uuid) {
             let entity = player.entity().id() as i32;
             state::with(|s| {
+                s.aim.forget(uuid);
                 s.entities.retain(|_, u| *u != uuid);
                 s.entities.insert(entity, uuid);
             });
@@ -891,6 +906,7 @@ impl Hooks for Mod {
     ) {
         let uuid = event.player;
         state::with(|s| {
+            s.aim.forget(uuid);
             if !s.frozen(uuid) {
                 return;
             }
