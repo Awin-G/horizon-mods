@@ -19,6 +19,18 @@ pub const GRAY: &str = "gray";
 pub const DARK_GRAY: &str = "dark_gray";
 pub const RED: &str = "red";
 
+pub fn time_left(seconds: u64) -> String {
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds.div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 /// Unified UI icon dictionary shared across all SMP menus so paired/linked
 /// buttons and shared concepts always use the exact same item icon.
 pub mod icons {

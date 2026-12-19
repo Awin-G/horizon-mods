@@ -255,6 +255,19 @@ mod_api::impl_backend_areas!(MenuHost, except(entities, players, living, keys, m
 
 impl BackendMut for MenuHost {}
 impl PlayersBackendMut for MenuHost {
+    fn player_disconnect(
+        &mut self,
+        player: PlayerRef,
+        reason: Text,
+    ) -> Result<bool, mod_api::TextFormError> {
+        if self.inner.players.server_players() != [player] {
+            return Ok(false);
+        }
+        self.inner.players = Default::default();
+        self.chat.push(reason);
+        Ok(true)
+    }
+
     fn player_send_map(&mut self, _: PlayerRef, _: i32, colors: &[u8]) -> bool {
         self.maps.push(colors.to_vec());
         true
@@ -304,6 +317,10 @@ impl ModStateServerHost for MenuHost {
     }
 }
 impl PlayersServerHost for MenuHost {
+    fn operator_level(&self, _: u128) -> Option<u8> {
+        Some(0)
+    }
+
     fn permission_query(
         &mut self,
         _: &mod_api::PermissionNode,
@@ -844,6 +861,87 @@ fn change_orders(change: impl FnOnce(&mut Value)) {
 fn check(name: &str, passed: bool, detail: &str) -> Value {
     assert!(passed, "{name}: {detail}");
     json!({"name": name, "passed": passed, "detail": detail})
+}
+
+#[test]
+fn afk_kicks_only_the_sampled_session_and_allows_staff_to_rejoin() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::now_ms();
+    let dir = std::env::temp_dir().join(format!("smp-afk-{}-{now}", std::process::id()));
+    let uuid = 12345;
+    let mut smp = fixture();
+    smp.claims = Claims::open(&dir, Default::default());
+    let mut host = MenuHost::default();
+    host.inner.join(uuid, 9);
+    let mut pr = Presence::open(&dir, Default::default(), [uuid]).unwrap();
+    pr.config.afk_announce = true;
+    let player = smp_presence::Seen {
+        uuid,
+        name: "Alex".into(),
+        pose: [0.0; 5],
+        interacted: false,
+    };
+    pr.tick(std::slice::from_ref(&player), "d", now - 3_000_000, &[]);
+    pr.tick(std::slice::from_ref(&player), "d", now - 1_200_000, &[]);
+    pr.disconnect_afk(uuid, now - 1_200_000, |_| true);
+    assert!(pr.login_denial(uuid, now - 1_200_000).is_none());
+    pr.left(uuid);
+    pr.tick(std::slice::from_ref(&player), "d", now - 1_200_000, &[]);
+    pr.tick(&[player], "d", now - 300_000, &[]);
+    smp.presence = Ok(pr);
+    let mut out = Vec::new();
+    let players = Game::new(&mut host).native_server_players();
+    afk::escalate(
+        &mut Game::new(&mut host),
+        &mut smp,
+        &players,
+        now - 300_000,
+        &mut out,
+    );
+    assert!(matches!(
+        &out[..], [Out::Tell(id, line)] if *id == uuid
+    ));
+    for (entity, staff) in [(8, false), (9, true), (9, false)] {
+        host.admin = false;
+        afk::escalate(&mut Game::new(&mut host), &mut smp, &players, now, &mut out);
+        host.inner.players.get_mut(uuid).unwrap().entity = entity;
+        host.admin = staff;
+        afk::disconnect_local(&mut Game::new(&mut host), &mut smp, None, now);
+        assert_eq!(host.player(uuid).is_none(), entity == 9 && !staff);
+    }
+    assert!(matches!(
+        &host.chat[0].content,
+        mod_api::text::TextContent::Literal(line) if line.contains("5m")
+    ));
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    for staff in [false, true] {
+        host.admin = staff;
+        let mut reason = None;
+        let mut event = mod_api::PlayerLoginEvent {
+            player: uuid,
+            name: "NewName",
+            reason: &mut reason,
+            cancelled: false,
+        };
+        let result = crate::Mod.player_login(&mut host, &mut event);
+        assert_eq!(matches!(result, mod_api::Flow::Cancel), !staff);
+        if staff {
+            assert!(reason.is_none());
+        } else {
+            assert!(matches!(
+                reason.unwrap().content,
+                mod_api::text::TextContent::Literal(line) if line.contains("AFK")
+            ));
+        }
+    }
+    assert!(smp_store::flush_dir(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

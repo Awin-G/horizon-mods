@@ -752,9 +752,23 @@ impl Claims {
                 None => {
                     let (held, limit) = (self.held(me.uuid), self.limit(played));
                     if held >= limit {
-                        vec![Out::Error(format!(
-                            "You hold {held} of {limit} chunks: play longer for more, or /unclaim one."
-                        ))]
+                        let next =
+                            self.config.chunks.iter().find(|&&[hours, slots]| {
+                                hours > played / 3600 && slots > held as i64
+                            });
+                        let hint = match next {
+                            Some(&[hours, _]) => format!(
+                                "{} more non-AFK playtime to claim another chunk.",
+                                smp_style::time_left((hours.saturating_mul(3600) - played) as u64)
+                            ),
+                            None => "Unclaim land to make room.".into(),
+                        };
+                        let status = if held > limit {
+                            format!("Your {held} chunks are protected.")
+                        } else {
+                            format!("You hold {held} of {limit} chunks.")
+                        };
+                        vec![Out::Error(format!("{status} {hint}"))]
                     } else {
                         self.data.chunks.insert(key(here, cx, cz), me_key);
                         let chunks = self.owners.entry(here.to_owned()).or_default();
@@ -1743,6 +1757,38 @@ mod tests {
             matches!(&out[0], Out::Reply(s) if s.starts_with("Your claims: 10 chunks in ")),
             "{out:?}"
         );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_reduced_allowance_keeps_protection_until_another_chunk_is_earned() {
+        let d = dir();
+        let mut c = Claims::open(
+            &d,
+            Config {
+                chunks: vec![[0, 0], [1, 1], [2, 2]],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let claim = |c: &mut Claims, x, seconds| {
+            c.command(
+                &player(A, 0),
+                &at(x, 0.0),
+                seconds,
+                &find,
+                &name_of,
+                0,
+                "claim",
+            )
+            .unwrap()
+        };
+        assert!(!matches!(claim(&mut c, 0.0, 3600)[0], Out::Error(_)));
+        let out = claim(&mut c, 16.0, 1800);
+        assert!(matches!(&out[0], Out::Error(s) if s.contains("1h 30m")));
+        assert_eq!(c.held(A), 1);
+        assert_eq!(c.relation("minecraft:overworld", 0, 0, B), Some(false));
+        assert!(!matches!(claim(&mut c, 16.0, 7200)[0], Out::Error(_)));
         let _ = std::fs::remove_dir_all(d);
     }
 

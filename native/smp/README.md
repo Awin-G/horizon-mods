@@ -396,12 +396,19 @@ sidebar uses one scoreboard objective of its own (`horizon:native_sidebar`) and 
 
 **Presence.** A player's first join is announced to everyone (`presence.first_join`, empty for none) and they read
 `presence.welcome` and the rules. Each player gets `presence.daily_reward` (50) once a day (UTC) after
-`presence.reward_after_minutes` (10) of play that day, logged as `daily_reward` (0 turns it off). Only seconds with a
-move, a turn or a command in the minute before count, so an alt that logs in and stands still gets nothing (on
-2026-11-01, 1,242 players got the reward; 323 of them had played 10 minutes in all). The count isn't kept over a
-restart. A player who hasn't moved, turned or run a command for `presence.afk_minutes` (5)
-is AFK: they don't count for sleeping (vanilla's `players_sleeping_percentage`) until they move or
-get in a bed; `presence.afk_announce` tells everyone instead of only them. A player runs at most
+`presence.reward_after_minutes` (10) of play that day, logged as `daily_reward` (0 turns it off). Only seconds
+within a minute of joining or being active count. New positions or viewing angles, chat, SMP commands, menu clicks
+and world interactions count as activity. Bobbing in water and repeating a short circuit stop earning time.
+The count resets on restart. After `presence.afk_minutes` (5) without activity, a player is AFK and
+doesn't count for sleeping (vanilla's `players_sleeping_percentage`) until active again or in bed.
+`presence.afk_announce` tells everyone instead of only them. A private warning appears after
+`presence.afk_warning_minutes` (15) of inactivity. The first disconnect follows at
+`presence.afk_first_kick_minutes` (30) with immediate reconnection. Repeat disconnects follow at
+`presence.afk_kick_minutes` (20, set to 0 to disable the policy). Staff, vanished players and
+spectators are exempt. `presence.afk_cooldown_minutes` sets the waits after repeat kicks
+(5, 10, 20, 40, 60). The last step repeats until `presence.afk_reset_hours` (24) have passed since
+the last kick.
+A player runs at most
 `presence.spam_commands` (8) of the SMP's commands in `presence.spam_seconds` (5); holders of `smp.spam.bypass` aren't
 limited. All of it is looked at once a second.
 

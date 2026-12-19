@@ -31,6 +31,12 @@ use mod_api::{
 #[derive(Default)]
 struct Mod;
 
+fn acting_player_interacted(host: &dyn ServerHost) {
+    if let Some(player) = host.players().acting_player() {
+        glue::interaction(player.uuid());
+    }
+}
+
 fn cancel(canceled: bool) -> Flow {
     if canceled {
         Flow::Cancel
@@ -175,6 +181,7 @@ impl Hooks for Mod {
         _host: &mut dyn ServerHost,
         event: &mut mod_api::ServerChatEvent<'_>,
     ) -> Flow {
+        glue::interaction(event.player);
         // Private trading replies take precedence over team chat and pings.
         if glue::private_chat_heard(event.player, event.raw_text, event.replies) {
             return Flow::Cancel;
@@ -247,11 +254,22 @@ impl Hooks for Mod {
         if event.packet.id.path() != "sign_update" {
             return Flow::Continue;
         }
+        glue::interaction(event.player);
         cancel(glue::sign_reply(&Game::new(host), event.player, event.body))
+    }
+
+    fn container_click(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut mod_api::ContainerClickEvent<'_>,
+    ) -> Flow {
+        glue::interaction(event.player);
+        Flow::Continue
     }
 
     /// A click in a menu a mod opened: the SMP's, when it is one.
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut mod_api::MenuClickedEvent) {
+        glue::interaction(event.uuid);
         let (uuid, window, slot, button, mode) = (
             event.uuid,
             event.window,
@@ -273,6 +291,7 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::BreakBlockEvent<'_>,
     ) -> Flow {
+        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::guard(
             &mut Game::new(host),
@@ -292,6 +311,7 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
         };
+        glue::interaction(event.click.player);
         let mut canceled = event.cancelled;
         claims_glue::right_click(
             &mut Game::new(host),
@@ -308,6 +328,7 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::FillBucketEvent<'_>,
     ) -> Flow {
+        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::guard(
             &mut Game::new(host),
@@ -325,6 +346,7 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::AttackEntityEvent<'_>,
     ) -> Flow {
+        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::attack(
             &mut Game::new(host),
@@ -396,6 +418,7 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
         };
+        glue::interaction(event.click.player);
         let game = Game::new(host);
         let id = game.item_id(event.click.stack);
         claims_glue::aim_clicked(
@@ -429,6 +452,7 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return None;
         };
+        acting_player_interacted(host);
         let mut claimed = false;
         claims_glue::interact_entity(
             &mut Game::new(host),
@@ -607,6 +631,20 @@ impl Hooks for Mod {
         let mut canceled = event.cancelled;
         claims_glue::hanging_break(&mut Game::new(host), event.player, event.pos, &mut canceled);
         cancel(canceled && !event.cancelled)
+    }
+
+    fn player_login(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerLoginEvent<'_>,
+    ) -> Flow {
+        if !event.cancelled
+            && let Some(reason) = glue::afk::login_denial(host, event.player)
+        {
+            *event.reason = Some(mod_api::Text::literal(reason));
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     /// A player joined: a newcomer or a player with no spawn point starts at a random spot.

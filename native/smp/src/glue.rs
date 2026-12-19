@@ -40,14 +40,14 @@ use crate::{
 };
 use mod_api::ItemStack;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::Mutex,
 };
 
 /// The mod's id, name and version.
 pub const NAME: &str = "SMP";
-pub const VERSION: &str = "0.40.0";
+pub const VERSION: &str = "0.40.1";
 
 /// `config.json` in `world/horizon-smp/`, written with its defaults the
 /// first time, and again with the keys a newer version adds (values kept).
@@ -161,6 +161,8 @@ pub struct Smp {
 /// Cross-region work queued for players/chunks owned by another region thread.
 #[derive(Default)]
 struct RegionQueue {
+    /// AFK disconnects bound to the entity seen in the last sample.
+    afk_kicks: HashMap<u128, i32>,
     /// Trade menus waiting to open or refresh in each player's owning region.
     trade_shows: HashSet<u128>,
     /// Native menus waiting to close in each player's owning region (trade end, `/smp off`).
@@ -195,6 +197,7 @@ impl RegionQueue {
 
     fn has_pending_work(&self, has_open_trades: bool) -> bool {
         has_open_trades
+            || !self.afk_kicks.is_empty()
             || !self.trade_shows.is_empty()
             || !self.menu_closes.is_empty()
             || !self.market_refreshes.is_empty()
@@ -239,6 +242,8 @@ impl Smp {
 /// Fast-path atomic indicating `level_tick_post` has region-local player work to inspect.
 static REGION_WORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[path = "afk_glue.rs"]
+pub(crate) mod afk;
 #[cfg(test)]
 #[path = "bazaar_snapshot.rs"]
 mod bazaar_snapshot;
@@ -266,6 +271,8 @@ static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// Sleep-count changes decided inside a player's command, for the next
 /// second's tick.
 static PENDING_SLEEP: Mutex<Vec<smp_presence::Act>> = Mutex::new(Vec::new());
+/// Hooks may run while STATE is locked. Coalesce interactions until the next presence sample.
+static INTERACTIONS: Mutex<BTreeSet<u128>> = Mutex::new(BTreeSet::new());
 /// Whether an `/rtp` waits for its land: the Overworld's tick reads it then.
 static RTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The owner of the chunk tickets `/rtp` holds while it looks for land.
@@ -606,6 +613,9 @@ fn save_now(smp: &mut Smp) {
     sell::mail_open(smp);
     flush_region_escrows_to_mail(smp);
     flush_book(smp);
+    if let Ok(places) = &mut smp.places {
+        places.finish_session();
+    }
     save(smp);
     for err in smp_store::flush_dir(&smp.dir) {
         log::error!("[smp] {err}");
@@ -1361,6 +1371,9 @@ fn process_region_work(
         let Some(smp) = guard.as_mut() else {
             return;
         };
+        if !smp.region.afk_kicks.is_empty() {
+            afk::disconnect_local(game, smp, level, now);
+        }
         let local: Vec<u128> = smp
             .region
             .menu_closes
@@ -2392,7 +2405,7 @@ pub(crate) fn perform(
             .into_iter()
             .find(|b| b.uuid == me.uuid)
             .map(|b| b.at);
-        let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(me.uuid));
+        let played = smp.places.as_ref().map_or(0, |p| p.active_seconds(me.uuid));
         let economy = smp.economy.as_ref().ok();
         let find = |n: &str| {
             let on = players.iter().find(|p| p.name.eq_ignore_ascii_case(n));
@@ -3300,6 +3313,13 @@ pub(crate) fn attack(
     }
 }
 
+pub(crate) fn interaction(uuid: u128) {
+    INTERACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(uuid);
+}
+
 pub(crate) fn sign_reply(game: &Game<'_>, uuid: u128, body: &[u8]) -> bool {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(smp) = state.as_mut() else {
@@ -4056,7 +4076,16 @@ fn switched(
                     game.native_set_nickname(uuid, None);
                 }
             }
-            Part::Economy | Part::Presence | Part::Chat | Part::Teams => {}
+            Part::Presence => {
+                smp.region.afk_kicks.clear();
+                if let Ok(pr) = &mut smp.presence {
+                    PENDING_SLEEP
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend(pr.pause());
+                }
+            }
+            Part::Economy | Part::Chat | Part::Teams => {}
         }
     }
     // Team claim trust and friendly-fire follow the switch (the chat box too: `refresh_commands` above).
@@ -6321,6 +6350,15 @@ fn clear_trading_sessions(game: &mut Game<'_>, smp: &mut Smp, now: i64) {
     // A player who left with a `/sell` menu open: its items are settled (mailed, as they can't be given).
     let gone = std::mem::take(&mut *LEFT.lock().unwrap_or_else(|e| e.into_inner()));
     for uuid in gone {
+        smp.region.afk_kicks.remove(&uuid);
+        if let Ok(pr) = &mut smp.presence
+            && let Some(sleep) = pr.left(uuid)
+        {
+            PENDING_SLEEP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sleep);
+        }
         smp.claim_menus.remove(&uuid);
         trading::reset(smp, uuid);
         smp.market.pending_orders.remove(&uuid);
@@ -6428,10 +6466,6 @@ pub(crate) fn tick(game: &mut Game<'_>) {
         && (n.is_multiple_of(20) || warming)
     {
         let _span = crate::spans::guard("smp_places");
-        if n.is_multiple_of(20) {
-            let on: Vec<u128> = players.iter().map(|p| p.uuid).collect();
-            p.played(&on, now);
-        }
         let (o, go) = if places_on {
             p.tick(&bodies(&players), now)
         } else {
@@ -6685,7 +6719,10 @@ pub(crate) fn tick(game: &mut Game<'_>) {
     // Welcomes, daily rewards and AFK, once a second.
     let mut sleeps = std::mem::take(&mut *PENDING_SLEEP.lock().unwrap_or_else(|e| e.into_inner()));
     let economy_on = smp.switches.on(Part::Economy);
-    if n.is_multiple_of(20)
+    let interactions = n
+        .is_multiple_of(20)
+        .then(|| std::mem::take(&mut *INTERACTIONS.lock().unwrap_or_else(|e| e.into_inner())));
+    if let Some(interactions) = interactions
         && smp.switches.on(Part::Presence)
         && let Ok(pr) = &mut smp.presence
     {
@@ -6695,6 +6732,7 @@ pub(crate) fn tick(game: &mut Game<'_>) {
             .map(|p| smp_presence::Seen {
                 uuid: p.uuid,
                 name: p.name.clone(),
+                interacted: interactions.contains(&p.uuid),
                 pose: [
                     p.position[0],
                     p.position[1],
@@ -6730,6 +6768,16 @@ pub(crate) fn tick(game: &mut Game<'_>) {
                 }
                 a => sleeps.push(a),
             }
+        }
+        afk::escalate(game, smp, &players, now, &mut out);
+    }
+    // Sample after presence so a player resumes earning time on the same tick.
+    if n.is_multiple_of(20)
+        && let Ok(places) = &mut smp.places
+    {
+        for player in &players {
+            let afk = smp.presence.as_ref().is_ok_and(|p| p.is_afk(player.uuid));
+            places.played(player.uuid, now, afk);
         }
     }
     // `/claim show`: the walls between the claims around the players who turned it on, drawn here for players on
@@ -7041,6 +7089,10 @@ fn flush_book(smp: &mut Smp) {
 pub fn closed() {
     REGION_WORK.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    INTERACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     if let Some(smp) = state.as_mut() {
         save_now(smp);
     }

@@ -106,6 +106,8 @@ struct Data {
     homes: BTreeMap<String, BTreeMap<String, Place>>,
     /// Seconds played here, by player UUID.
     played: BTreeMap<String, i64>,
+    /// Subset of played seconds spent marked AFK, saved alongside the total.
+    afk_seconds: BTreeMap<String, i64>,
     /// The last `/rtp` (ms), by player UUID.
     rtp: BTreeMap<String, i64>,
     /// Players with a spawn point of their own (a bed, a respawn anchor or a
@@ -424,12 +426,32 @@ impl Places {
     /// (never replaced by an empty one).
     pub fn open(dir: &Path, config: Config) -> Result<Self, String> {
         let path = dir.join("places.json");
-        let data = smp_store::read_json(&path)?;
+        let mut data: Data = smp_store::read_json(&path)?;
+        // Import observed idle time only at the first upgrade. Read after the
+        // old server's final save so live homes and playtime cannot be lost.
+        let history = dir.join("historical-afk.json");
+        let mut changed = false;
+        if data.afk_seconds.is_empty() && smp_store::exists(&history) {
+            #[derive(Default, Deserialize)]
+            struct History {
+                afk_seconds: BTreeMap<String, i64>,
+            }
+            match smp_store::read_json::<History>(&history) {
+                Ok(mut previous) => {
+                    previous.afk_seconds.retain(|key, seconds| {
+                        *seconds > 0 && data.played.get(key).is_some_and(|total| *seconds <= *total)
+                    });
+                    data.afk_seconds = previous.afk_seconds;
+                    changed = !data.afk_seconds.is_empty();
+                }
+                Err(error) => log::warn!("[smp] Skipping AFK history: {error}"),
+            }
+        }
         Ok(Self {
             config,
             path,
             data,
-            changed: false,
+            changed,
             welcome_queue: Vec::new(),
             settling: Vec::new(),
             placed: HashSet::new(),
@@ -463,18 +485,26 @@ impl Places {
         Ok(())
     }
 
-    /// Counts a second played for each of these players.
-    pub fn played(&mut self, uuids: &[u128], now: i64) {
-        for &u in uuids {
-            *self
-                .data
-                .played
-                .entry(smp_store::uuid_string(u))
-                .or_default() += 1;
+    /// Include the last partial minute in the normal world-close save.
+    pub fn finish_session(&mut self) {
+        self.changed |= self.played_at.is_some();
+    }
+
+    /// Count connected and AFK time from the same one-second sample.
+    pub fn played(&mut self, uuid: u128, now: i64, afk: bool) {
+        let key = smp_store::uuid_string(uuid);
+        if afk {
+            *self.data.afk_seconds.entry(key.clone()).or_default() += 1;
         }
-        if !uuids.is_empty() {
-            self.played_at.get_or_insert(now);
-        }
+        *self.data.played.entry(key).or_default() += 1;
+        self.played_at.get_or_insert(now);
+    }
+
+    pub fn active_seconds(&self, uuid: u128) -> i64 {
+        let key = smp_store::uuid_string(uuid);
+        let total = self.data.played.get(&key).copied().unwrap_or_default();
+        let idle = self.data.afk_seconds.get(&key).copied().unwrap_or_default();
+        total.saturating_sub(idle.max(0)).max(0)
     }
 
     /// The seconds a player has played here.
@@ -1750,7 +1780,7 @@ mod tests {
         let (_, go) = p.tick(&there, 23_000);
         assert_eq!(go[0].to, place(0.0));
         assert_eq!(go[0].done, "Teleported to where you were.");
-        p.played(&[A], 0);
+        p.played(A, 0, false);
         let out = p.command(&player(A, 0), &there, 0, "playtime").unwrap();
         assert_eq!(
             out,
@@ -1781,6 +1811,48 @@ mod tests {
     }
 
     #[test]
+    fn observed_idle_time_is_imported_once_without_replacing_live_playtime() {
+        let d = dir();
+        let key = smp_store::uuid_string(A);
+        smp_store::write_json(
+            &d.join("places.json"),
+            &serde_json::json!({"played": {&key: 3600}}),
+        )
+        .unwrap();
+        smp_store::write_json(
+            &d.join("historical-afk.json"),
+            &serde_json::json!({"afk_seconds": {&key: 600}}),
+        )
+        .unwrap();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        assert_eq!(p.active_seconds(A), 3000);
+        p.played(A, 0, true);
+        p.save(1000).unwrap();
+        let restored = Places::open(&d, Config::default()).unwrap();
+        assert_eq!(restored.played_seconds(A), 3601);
+        assert_eq!(restored.active_seconds(A), 3000);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn existing_playtime_and_afk_seconds_survive_reload_together() {
+        let d = dir();
+        smp_store::write_json(
+            &d.join("places.json"),
+            &serde_json::json!({"played": {(smp_store::uuid_string(A)): 3600}}),
+        )
+        .unwrap();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        p.played(A, 0, true);
+        p.played(A, 1_000, false);
+        p.save(60_000).unwrap();
+        let p = Places::open(&d, Config::default()).unwrap();
+        assert_eq!(p.played_seconds(A), 3602);
+        assert_eq!(p.active_seconds(A), 3601);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn homes_grow_with_time_played() {
         let d = dir();
         let mut p = Places::open(&d, Config::default()).unwrap();
@@ -1806,7 +1878,7 @@ mod tests {
         assert!(!matches!(&out[0], Out::Error(_)));
         p.save(0).unwrap();
         for _ in 0..10 * 3600 {
-            p.played(&[A], 0);
+            p.played(A, 0, false);
         }
         assert_eq!(p.home_limit(A), 3);
         // Time played is written once a minute.
@@ -2557,7 +2629,7 @@ mod tests {
         assert_eq!(go.len(), 1);
         assert_eq!(go[0].uuid, A);
         // A has played: a second join does not draw another random start.
-        p.played(&[A], 2_000);
+        p.played(A, 2_000, false);
         p.arrived(A);
         assert!(p.tick(&here, 5_000).1.is_empty());
         // After a death without a bed, A gets one again.
