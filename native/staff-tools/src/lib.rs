@@ -518,7 +518,6 @@ impl Hooks for Mod {
                     })
                     .flatten();
                     if let Some(vanished) = todo {
-                        player_activity::sample(host, player, epoch);
                         actions::drop_lost_powers(host, uuid);
                         if vanished {
                             let entity = player.entity();
@@ -532,6 +531,7 @@ impl Hooks for Mod {
                                 entity.set_air_supply(host, max);
                             }
                         }
+                        player_activity::sample(host, player, epoch);
                     }
                 }
                 let key = state::with(|s| {
