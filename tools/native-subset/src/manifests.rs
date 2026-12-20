@@ -666,6 +666,15 @@ mod tests {
     }
 
     #[test]
+    fn an_update_on_26_4_1_is_accepted() {
+        let on_26_4_1 = |v: &str, h: &str, m: &str| manifest(v, h, m, "").replace("26.3", "26.4.1");
+        let p = Pair::new()
+            .set(false, "horizon-mod.toml", &on_26_4_1("0.1.0", H1, M1))
+            .set(true, "horizon-mod.toml", &on_26_4_1("0.2.0", H2, M2));
+        assert!(p.rules().is_empty(), "{:?}", p.rules());
+    }
+
+    #[test]
     fn a_changed_manifest_is_refused() {
         let changed = |extra: &str| {
             Pair::new()
@@ -674,7 +683,7 @@ mod tests {
         };
         assert_eq!(changed("homepage = \"https://example.com\""), ["R12"]);
         assert_eq!(changed("[dependencies]\nother = \"1\""), ["R12"]);
-        let game = manifest("0.2.0", H2, M2, "").replace("26.3", "26.4");
+        let game = manifest("0.2.0", H2, M2, "").replace("26.3", "26.4.1");
         assert_eq!(
             Pair::new().set(true, "horizon-mod.toml", &game).rules(),
             ["R12"]
