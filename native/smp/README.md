@@ -564,7 +564,7 @@ server is the owners' decision.
   homes, sethome, delhome), `/tc`, `/teamspy`, `/smpadmin team`, and `/claim trust-team true|false` (see Teams above).
   New permission nodes `smp.teams.spy` and `smp.admin.teams`, new switch part `teams`, new file `teams.json`, new
   `config.json` section `teams`. `/team` replaces vanilla's scoreboard `/team` on the server (the SMP claims the
-  command root) while teams are on. No mod API change.
+  command root) while teams are on, and vanilla's `/teammsg` and `/tm` are removed with it (`/tc` is the team message). No mod API change.
 
 ### 0.38.21
 
