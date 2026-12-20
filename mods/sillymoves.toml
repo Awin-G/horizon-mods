@@ -1,0 +1,37 @@
+id = "sillymoves"
+kind = "native-mod"
+name = "Silly Moves"
+summary = "Third-person player animations for Horizon: idle sway, walk and run arm swing, jump, fall, land, sneak, low health, swimming, climbing, elytra and riding."
+description = """
+Silly Moves gives the player a more expressive third-person body in Horizon 26.3: new client-side animation poses for the actions you already do. It changes no gameplay, sends nothing, needs nothing on the server, and adds no blocks, items or data. The poses are applied through Horizon's `living_model_posed` hook on the vanilla player model.
+
+**What it does**
+
+- **Locomotion**: breathing and a gentle sway while idle; arm swing, stride, torso twist, lean, bounce and hip sway on walking and running; arms up and knees tucked on jumping; arms spread and flapping on falling; a short settle on landing; a hunched sneak idle and sneak walk.
+- **Conditions and actions**: low-health slouch with a hand on the chest (local player), hurt recoil (local and other players), swimming strokes and flutter kicks, crawling out of water, ladder/vine/scaffolding climbing, elytra gliding, riding posture with seat sway, and separate idle look-around and head tilts.
+- **Everyone you see**: the local player uses the real health, item-use, sprinting and climbing state. Other players are animated from what a client can actually read — rendered pose, limb speed, hurt timer, passenger state and velocity — so they get idle, walk/run, jump/fall/landing, sneak, hurt, riding, and swim/crawl/elytra when their pose says so, but not low-health, item-use or climbing poses. A LAN session verified most of those for another player; remote elytra was confirmed at the data level only and remote swim was not reached.
+- **Settings**: `config/sillymoves.txt` (JSON) switches each animation group individually (`idle`, `locomotion`, `airborne`, `sneak`, `low_health`, `head`, `hurt`, `swim`, `crawl`, `climb`, `elytra`, `riding`), scales all motion from 0 (vanilla) to 2 with `strength`, and has the master switch `enabled`. The `G` key toggles the master switch and saves immediately. There is no settings screen and no command.
+
+Client-side only: works in singleplayer and on servers with nothing installed server-side. Other players see the animations only if they install it too.
+
+**This is an unofficial, independent clean-room rewrite.** It is inspired by [Silly Moves](https://modrinth.com/mod/silly-moves) by Craftandoof, whose original resource pack is **All Rights Reserved**. This mod contains **no** code, models, textures, animation files, sounds, icons or language text from the original; it follows the same idea of expressive third-person player motion with new code written for Horizon. It is not a port or a translation, is not made or endorsed by Craftandoof, and does not include the original pack or its CEM animation files. The original's licence allows no reuse; none is taken. The name is kept as a tribute.
+
+**Limitations.** Not a full recreation of the original pack: no random or biome idles, hop-running, dive or water-walking variants, item-specific animations (eating, bows, shields, tools, swords, punch categories) or facial expressions. No CEM state bridge in this API-only build: the original Silly Moves resource pack loads in Horizon's CEM runtime but its state machine stays at its default states, because Horizon does not provide its inputs; the development build's `[[native.mixin]]` bridge is not included so the mod installs and builds on the official launcher 0.2.111 ([horizon-rust/horizon#25626](https://github.com/horizon-rust/horizon/issues/25626)). `yield_to_cem` is accepted in the config for compatibility but has no effect here. Cape, ears and elytra do not follow body bob; only root parts can be posed (no elbow or knee joints), so some poses are approximated; first-person hands are not touched. Not tested with Body Motion or other third-person animation mods; both drive the same pose hook, so effects may layer or override each other.
+
+MIT licensed; source at [Awin-G/horizon-silly-moves](https://github.com/Awin-G/horizon-silly-moves) (`LICENSE`, `NOTICE.md`). No Minecraft/Mojang code, assets or data are included."""
+authors = ["Awin-G"]
+owners = ["Awin-G"]
+owner_ids = [142309999]
+license = "MIT"
+source = "https://github.com/Awin-G/horizon-silly-moves"
+icon = "icons/sillymoves.png"
+categories = ["decoration", "utility"]
+tags = ["animations", "third-person", "player", "client-side", "immersion"]
+
+[[versions]]
+version = "0.1.0"
+published = "2026-12-21"
+game = "26.3"
+file = "sillymoves-0.1.0.hmod"
+sha256 = "7d17066dc99fcc8425ce03b62278588dbb966b63dad4755f207413e8ebf44ac3"
+changelog = """First release: original third-person animations for the local player and other visible players (idle, walk/run, jump/fall/landing, sneak, low health, hurt, swim, crawl, climb, elytra, riding and head motion) with per-group config switches, `strength` scaling and the `G` toggle. Client-side only; clean-room implementation with no upstream Silly Moves code, models, textures, sounds, icons or text; not a port or translation. Built and checked with the official cargo-horizon-mod at Horizon c666da0 (API-only, no mixins; native-1/c666da0/e59da909), and validated and native-built by the official launcher 0.2.111. No Mojang data."""
