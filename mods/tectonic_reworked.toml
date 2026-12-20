@@ -30,11 +30,12 @@ source = "https://github.com/Awin-G/horizon-tectonic-reworked"
 icon = "icons/tectonic_reworked.png"
 categories = ["worldgen", "utility"]
 tags = ["tectonic", "terralith", "terratonic", "worldgen", "data-pack", "port", "horizon"]
+screenshots = ["screenshots/tectonic_reworked/01-seed42.png"]
 
 [[versions]]
 version = "0.1.0"
 published = "2026-12-20"
 game = "26.3"
 file = "tectonic_reworked-0.1.0.hmod"
-sha256 = "38fad83ad8f79c7fb3d9bd46e1dba1eaef4247fc281cf48549c770c3f21bceba"
+sha256 = "0578bda8228e4d4cac76532687669e74e15004c3acb8c917e0f0d3c6046d173b"
 changelog = """First public release of Tectonic Reworked: Tectonic 3.0.32 worldgen for Horizon 26.3 (c666da0, native API 0.2). Rebuilt against the official signed SDK; committed converted base and Terratonic packs; native config tests and official-style CI; Terralith is not bundled (Stardust Labs License) and the Terratonic overlay enables only when a local terralith mod is present. Package built and checked with cargo horizon-mod (c666da0), unit tests and fmt/clippy clean, installed from GitHub in the Horizon launcher and native-built."""
