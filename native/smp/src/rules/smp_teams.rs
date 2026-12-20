@@ -1366,6 +1366,16 @@ mod tests {
     }
 
     #[test]
+    fn th_is_team_home() {
+        let mut t = reds();
+        say(&mut t, ALEX, 2, "team sethome base");
+        let (full, _) = run(&mut t, ALEX, 2, "team home base");
+        let (short, _) = run(&mut t, ALEX, 2, "th base");
+        assert!(!short.is_empty());
+        assert_eq!(format!("{short:?}"), format!("{full:?}"));
+    }
+
+    #[test]
     fn tc_switches_the_chat_and_sends_one_message_without_switching() {
         let mut t = reds();
         assert!(!t.chatting(ALEX));
