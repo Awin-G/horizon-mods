@@ -1,0 +1,38 @@
+id = "workstation_showcase"
+kind = "native-mod"
+name = "Workstation Showcase"
+summary = "Keep items in vanilla crafting tables, anvils and enchanting tables: restore them on reopen, show them on the block, drop them when it breaks."
+description = """
+Workstation Showcase makes the vanilla crafting table, anvil and enchanting table behave like display stations. Put items in the screen and close it: they stay in the block instead of jumping back into your inventory. Open it again and they return, with the result, cost and enchanting offers recalculated as vanilla does. The kept items are drawn on the block in the world, and drop when the block is broken or replaced. No new blocks or items: everything acts on `minecraft:crafting_table`, the three anvils and `minecraft:enchanting_table`.
+
+- **Keep and restore**: the crafting table's 3×3 grid, the anvil's two inputs and the enchanting table's item and lapis survive closing, leaving the GUI, and quitting/reloading the world. Data lives in a per-chunk attachment, saved with the chunk and synced to clients; entries are per block and per dimension.
+- **On the block**: workbench and anvil items are drawn like dropped items — bobbing, slowly spinning, resting on the tabletop with a fixed world orientation (nothing turns to face the camera); the enchanting table's item and lapis float higher and larger and orbit the tabletop around its centre; results float above the crafting table and anvil while they exist. Visible from any direction, to every client that sees the chunk, with world lighting and the enchantment glint.
+- **Break / replace**: breaking a block, an explosion or replacing it with `/setblock` or `/fill` drops the kept inputs at its position (the block itself follows vanilla drop rules); nothing is lost or duplicated. Empty stations create no entries.
+- **Enchanting bonuses**: a re-roll button on the enchanting screen (1 lapis + 5 experience points, free in creative; new seed and offers; dimmed and harmless when there is no offer, no lapis or too little experience); lenient bookshelves (only a full block half way blocks a shelf); chiseled bookshelves facing the table add one power per three books. There are no settings for this part.
+- **Anvil bonuses (integrated-server owner)**: the vanilla "Too Expensive!" cutoff is lifted by default, with a limited prior-work penalty (+4 per step), configurable rename/repair costs, free renames for all items (1 level shown and refunded, net 0), `&` formatting codes become `§`, and iron blocks repair damaged or chipped anvils. Settings in `config/workstation_showcase-server.toml` (or the world's `serverconfig/`), hot-reloaded; `anvil_rules_enabled = false` returns the anvil to vanilla. The bonus rules rely on enchantment facts read from the running game through the client host API, so they run for the integrated server's owner (singleplayer, and by the same owner check a LAN host; LAN play was not tested); for LAN guests and on a dedicated server they are skipped and the anvil stays vanilla.
+
+**Sources and licence.** This is an MPL-2.0 work that merges the behaviour of three Fuzs mods for Horizon: [Visual Workbench](https://github.com/Fuzss/visual-workbench), [Easy Magic](https://github.com/Fuzss/easymagic) and [Easy Anvils](https://github.com/Fuzss/easy-anvils) (all MPL-2.0). The enchanting-table client code, the re-roll button and its sprites, lenient/chiseled bookshelf logic and their mixins are adapted from [lavoide's Easy Magic 0.4.2 Horizon port](https://github.com/lavoide/horizon-ports/tree/main/easymagic) (itself a reimplementation of Fuzs' Easy Magic, MPL-2.0); the remaining code (crafting/anvil keeping, world display, drop handling, the anvil rules) is written for this project. No Java code or assets from Fuzs' mods are included; the original licence and attribution are in `LICENSE` and `NOTICE`. No Mojang code, assets or game-data tables are included: enchantment facts used by the anvil rules (maximum level, anvil cost, supported items) are read from the running game through Horizon's host API at runtime.
+
+**Differences from the existing Horizon ports.** `easymagic` (lavoide) covers the enchanting table, `toocheap` covers lifting the anvil cost cap and `bebpm` covers bookshelf distance. Workstation Showcase is an integrated take that also keeps and displays items on the crafting table and anvil and drops them when a block is removed. **Do not enable it together with `easymagic`**: both keep/restore the enchanting table and add the re-roll button on the same engine functions, and are not supported together — enable only one. `toocheap` (anvil cap) and `bebpm` (bookshelf reach) overlap in features; they can coexist in principle but were not tested together — keep one mod responsible for each area.
+
+**Limitations.** The anvil bonus rules run for the integrated server's owner only (singleplayer, and by the same owner check a LAN host; LAN play was not tested; LAN guests and dedicated servers skip them and the anvil stays vanilla); `anvil_break_chance` and `risk_free_anvil_renaming` are accepted in the config but not applied yet (anvil wear follows vanilla); `menu.info.bookcases` in the enchanting screen reads 0 although the power applies; the bookshelf count is not capped at 15; a free rename at 0 levels cannot be taken (cost 1 shown, refunded after); entries without the `dim` field from early prototypes are not rendered; LAN guests and other mixin mods were not tested. The enchanting screen's `button + 1` level and lapis deduction is vanilla behaviour.
+
+**Requirements.** Horizon 26.3 Nightly `c666da0` and Horizon Mixins `4b21053b491513f3991272cca1898e39889de06c`. The official launcher 0.2.110 installs it from GitHub, native-builds it and runs it; the current launcher 0.2.111 cannot native-build mods that contain mixins yet ([horizon-rust/horizon#25626](https://github.com/horizon-rust/horizon/issues/25626)), and the same package should work there once its tool list pins `4b21053b491513f3991272cca1898e39889de06c`.
+
+MPL-2.0 licensed. Source: https://github.com/Awin-G/horizon-workstation-showcase"""
+authors = ["Awin-G", "Fuzs", "lavoide"]
+owners = ["Awin-G"]
+owner_ids = [142309999]
+license = "MPL-2.0"
+source = "https://github.com/Awin-G/horizon-workstation-showcase"
+icon = "icons/workstation_showcase.png"
+categories = ["game-mechanics", "utility"]
+tags = ["crafting", "anvil", "enchanting", "station", "visual-workbench", "easy-magic", "easy-anvils"]
+
+[[versions]]
+version = "0.1.0"
+published = "2026-12-21"
+game = "26.3"
+file = "workstation_showcase-0.1.0.hmod"
+sha256 = "6f7bc48a696e59c24da50369379b42dc4ac0f2cccad15ca872bbd10d16dd72e5"
+changelog = """First release: keep/restore items on the vanilla crafting table, anvil and enchanting table; 3D display on the block (floating/spinning workbench and anvil items, a higher orbiting enchanting-table pair, results above the block); drop on break/replace; enchanting re-roll (1 lapis + 5 XP), lenient and chiseled bookshelf power; anvil cost model, free renames, `&` formatting codes, iron-block repair, hot-reloaded config. Adapted in part from lavoide's Easy Magic 0.4.2 port (MPL-2.0); no game-data tables are bundled — enchantment facts are read from the game at runtime. Built and checked with the official cargo-horizon-mod for Horizon c666da0 + Mixins 4b21053b491513f3991272cca1898e39889de06c; validated and native-built by the official launcher 0.2.110 (0.2.111 cannot native-build mixin mods yet, horizon-rust/horizon#25626). Incompatible with easymagic."""
