@@ -232,6 +232,7 @@ fn list(game: &mut Game<'_>, smp: &mut Smp, who: u128, page: usize) -> Result<()
 }
 
 pub(in crate::glue) fn catalog_icon(game: &Game<'_>, smp: &Smp, who: u128) -> ItemStack {
+    use smp_style::Span;
     let price = smp
         .economy
         .as_ref()
@@ -242,22 +243,23 @@ pub(in crate::glue) fn catalog_icon(game: &Game<'_>, smp: &Smp, who: u128) -> It
         .favorites(who)
         .any(|s| s == smp_market::LOADER);
     let icon = item::device(game).unwrap_or_else(|_| game.button(BLOCK, "Chunk Loader", "gold"));
-    game.with_lore(
-        icon,
-        &[
-            (price, "green"),
-            ("Left-click to view".into(), "yellow"),
-            (
-                if favorite {
-                    "Right-click to unfavorite"
-                } else {
-                    "Right-click to favorite"
-                }
-                .into(),
-                "gray",
-            ),
-        ],
-    )
+    let mut title = vec![Span::new("Chunk Loader", "gold")];
+    if favorite {
+        title.push(Span::new(" ★", "gold"));
+    }
+    let lines = [
+        vec![Span::new(price, "green")],
+        vec![Span::new("Left-click to view", "yellow")],
+        vec![Span::new(
+            if favorite {
+                "Right-click to unfavorite"
+            } else {
+                "Right-click to favorite"
+            },
+            "gray",
+        )],
+    ];
+    game.trade_tooltip(icon, &title, &lines)
 }
 
 pub(in crate::glue) fn offer(

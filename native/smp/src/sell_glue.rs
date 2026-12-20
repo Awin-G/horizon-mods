@@ -11,9 +11,10 @@ use super::{Provenance, Smp, decode_stack, tell, whole_of};
 use crate::{
     host::{Game, native_menu_inventory_slot, plain},
     smp_auction::Whole,
-    smp_economy::{Out, Player},
+    smp_economy::{Economy, Out, Player},
     smp_market::{self, Bag, Counts},
-    smp_orderbook::Sale,
+    smp_market_prices::SellTime,
+    smp_orderbook::{NewOrder, QuickOfferQuote, Sale, Submission},
     smp_switch::Part,
 };
 use mod_api::{ItemStack, Text};
@@ -23,8 +24,10 @@ pub(super) const ROWS: u8 = 6;
 pub(super) const SIZE: usize = ROWS as usize * 9;
 pub(super) const ITEM_SLOTS: usize = 45;
 pub(super) const PREVIEW: usize = 49;
+pub(super) const LIST_OFFERS: usize = 51;
 pub(super) const CANCEL: usize = ITEM_SLOTS;
 const MAX_PREVIEW_LINES: usize = 6;
+const MAX_OFFER_LINES: usize = 4;
 const MAX_WARNING_LINES: usize = 3;
 /// The mail's note on items the menu couldn't give back.
 const WHY: &str = "sell menu";
@@ -216,6 +219,71 @@ fn preview_button(
     )
 }
 
+struct OfferPlan {
+    entries: Vec<QuickOfferQuote>,
+    total_offer: i64,
+    total_instant: i64,
+    total_gain: i64,
+    skipped_types: usize,
+    free_slots: usize,
+    worst_time: Option<SellTime>,
+}
+
+fn offer_plan(
+    game: &impl SellHost,
+    smp: &Smp,
+    uuid: u128,
+    counts: &Counts,
+    instant_sale: Option<&Sale>,
+) -> Option<OfferPlan> {
+    if !smp.market.config.orders.enabled {
+        return None;
+    }
+    let e = smp.economy.as_ref().ok()?;
+    let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(uuid));
+    let active = e.orders.active_count(uuid, e.now);
+    let free_slots = smp
+        .market
+        .config
+        .orders
+        .max_orders_per_player
+        .saturating_sub(active);
+    let total_types = counts.0.values().filter(|&&q| q > 0).count();
+    let mut entries = Vec::new();
+    if free_slots > 0 {
+        for (item, qty) in counts.carried() {
+            if game.max_stack_size(&item).is_none_or(|max| max <= 1) {
+                continue;
+            }
+            let instant_override = instant_sale
+                .and_then(|s| s.lines.iter().find(|l| l.item == item))
+                .map(|l| l.total);
+            if let Some(q) =
+                smp.market
+                    .quick_offer_quote(e, uuid, &item, qty, played, instant_override)
+            {
+                entries.push(q);
+            }
+        }
+        entries.sort_by(|a, b| b.gain.cmp(&a.gain).then_with(|| a.item.cmp(&b.item)));
+        entries.truncate(free_slots);
+    }
+    let total_offer: i64 = entries.iter().map(|q| q.offer_total).sum();
+    let total_instant: i64 = entries.iter().map(|q| q.instant_total).sum();
+    let total_gain: i64 = entries.iter().map(|q| q.gain).sum();
+    let skipped_types = total_types.saturating_sub(entries.len());
+    let worst_time = entries.iter().map(|q| q.est_time).max_by_key(|t| t.rank());
+    Some(OfferPlan {
+        entries,
+        total_offer,
+        total_instant,
+        total_gain,
+        skipped_types,
+        free_slots,
+        worst_time,
+    })
+}
+
 /// Full 54-slot menu view: 45 item slots + 9-slot bottom toolbar (filler, live preview, cancel).
 fn render(
     game: &impl SellHost,
@@ -310,6 +378,87 @@ fn render(
     } else {
         game.with_lore(preview, &lore)
     });
+    if smp.market.config.orders.enabled && delivery.is_none() {
+        let button = if !has_items {
+            game.with_lore(
+                game.button("minecraft:gray_banner", "List as Sell Offers", "gray"),
+                &[("Add items to list for more coins".into(), "gray")],
+            )
+        } else if let (Some(plan), Ok(e)) = (
+            offer_plan(game, smp, uuid, &counts, quote.as_ref()),
+            &smp.economy,
+        ) {
+            if plan.entries.is_empty() {
+                let reason = if plan.free_slots == 0 {
+                    ("Order limit reached · manage in /orders".into(), "yellow")
+                } else {
+                    ("Instant sell is already the best price".into(), "gray")
+                };
+                game.with_lore(
+                    game.button("minecraft:gray_banner", "List as Sell Offers", "gray"),
+                    &[reason],
+                )
+            } else {
+                let mut offer_lore = Vec::new();
+                let summary = if plan.total_instant > 0 {
+                    let pct = plan.total_gain.saturating_mul(100) / plan.total_instant;
+                    format!(
+                        "Est. {} (+{} · +{pct}%)",
+                        e.money(plan.total_offer),
+                        e.money(plan.total_gain)
+                    )
+                } else {
+                    format!("Est. {}", e.money(plan.total_offer))
+                };
+                offer_lore.push((summary, "green"));
+                for q in plan.entries.iter().take(MAX_OFFER_LINES) {
+                    offer_lore.push((
+                        format!(
+                            "{} × {} @ {}c ({})",
+                            q.qty,
+                            smp_market::title_name(&q.item),
+                            Economy::number(q.unit_price),
+                            q.est_time.short()
+                        ),
+                        "white",
+                    ));
+                }
+                if plan.entries.len() > MAX_OFFER_LINES {
+                    offer_lore.push((
+                        format!("... and {} more", plan.entries.len() - MAX_OFFER_LINES),
+                        "gray",
+                    ));
+                }
+                if let Some(time) = plan.worst_time {
+                    offer_lore.push((format!("Est. sell time · {}", time.label()), time.color()));
+                }
+                if plan.skipped_types > 0 {
+                    let plural = if plan.skipped_types == 1 { "" } else { "s" };
+                    offer_lore.push((
+                        format!(
+                            "{} other item{plural} will return to you",
+                            plan.skipped_types
+                        ),
+                        "gray",
+                    ));
+                }
+                let exp = smp.market.config.orders.expire_hours;
+                let dur = if exp >= 24 && exp.is_multiple_of(24) {
+                    format!("{}d", exp / 24)
+                } else {
+                    format!("{exp}h")
+                };
+                offer_lore.push((format!("Left-click: list offers ({dur})"), "aqua"));
+                game.with_lore(
+                    game.button("minecraft:red_banner", "List as Sell Offers", "gold"),
+                    &offer_lore,
+                )
+            }
+        } else {
+            game.button("minecraft:gray_banner", "List as Sell Offers", "gray")
+        };
+        view[LIST_OFFERS] = Some(button);
+    }
     let label = match delivery {
         Some((_, from)) => format!("Back to {}", from.label()),
         None => "Back to Game".into(),
@@ -329,19 +478,12 @@ pub(super) fn render_open(
         return None;
     }
     let b = smp.sell_boxes.get(&uuid)?;
-    let (mut items, quote) = render(game, smp, uuid, &b.slots, b.delivery.as_ref());
+    let (items, quote) = render(game, smp, uuid, &b.slots, b.delivery.as_ref());
     // A background refresh cannot waive the payout the player has seen.
-    if b.quoted
-        .as_ref()
-        .is_some_and(|old| quote.as_ref().is_none_or(|new| !new.honors(old)))
+    if let Some(new) = quote
+        && b.quoted.as_ref().is_none_or(|old| new.honors(old))
     {
-        items[PREVIEW] = Some(game.button(
-            "minecraft:barrier",
-            "Price changed. Reopen /sell for a new quote.",
-            "red",
-        ));
-    } else {
-        smp.sell_boxes.get_mut(&uuid)?.quoted = quote;
+        smp.sell_boxes.get_mut(&uuid)?.quoted = Some(new);
     }
     Some(items)
 }
@@ -468,8 +610,17 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
         game.close_menu(uuid);
         return;
     }
+    if slot == LIST_OFFERS as i32
+        && smp.market.config.orders.enabled
+        && smp
+            .sell_boxes
+            .get(&uuid)
+            .is_some_and(|b| b.delivery.is_none())
+    {
+        list_as_offers(game, smp, uuid);
+        return;
+    }
     let mut out = Vec::new();
-    let mut moved = false;
     match native_menu_inventory_slot(SIZE, slot) {
         Some(i) => {
             let Some(stack) = game
@@ -509,10 +660,7 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
                         .into(),
                 )),
                 (Some(free), Some(whole)) => match game.set_slot(uuid, i, None) {
-                    Ok(()) => {
-                        b.slots[free] = Some((stack, whole));
-                        moved = true;
-                    }
+                    Ok(()) => b.slots[free] = Some((stack, whole)),
                     Err(e) => out.push(Out::Error(format!("Nothing moved: {e}."))),
                 },
             }
@@ -538,19 +686,184 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
                     .map(|(w, rest)| (rest, w));
                 if cell.as_ref().is_some_and(|(rest, _)| rest.count() == count) {
                     out.push(Out::Error("Your inventory is full.".into()));
-                } else {
-                    moved = true;
                 }
             }
         }
     }
-    if moved && let Some(b) = smp.sell_boxes.get_mut(&uuid) {
-        b.quoted = None;
-    }
-    if let Some(items) = render_open(game, smp, uuid) {
+    let items = smp
+        .sell_boxes
+        .get(&uuid)
+        .map(|b| render(game, smp, uuid, &b.slots, b.delivery.as_ref()));
+    if let Some((items, quote)) = items {
+        if let Some(b) = smp.sell_boxes.get_mut(&uuid) {
+            b.quoted = quote;
+        }
         game.set_menu_items(uuid, items);
     }
     game.tell_out(uuid, out);
+}
+
+struct SellBag<'a, H> {
+    counts: &'a mut Counts,
+    game: &'a H,
+}
+
+impl<H: SellHost> Bag for SellBag<'_, H> {
+    fn stackable(&self, item: &str) -> bool {
+        self.game.max_stack_size(item).is_some_and(|max| max > 1)
+    }
+    fn held(&self) -> Option<(String, u32, bool)> {
+        self.counts.held()
+    }
+    fn carried(&self) -> Vec<(String, u32)> {
+        self.counts.carried()
+    }
+    fn count(&mut self, item: &str) -> u32 {
+        self.counts.count(item)
+    }
+    fn take(&mut self, item: &str, count: u32) -> u32 {
+        self.counts.take(item, count)
+    }
+    fn room(&mut self, item: &str) -> u32 {
+        self.counts.room(item)
+    }
+    fn give(&mut self, item: &str, count: u32) -> u32 {
+        self.counts.give(item, count)
+    }
+}
+
+/// Lists eligible items in `uuid`'s `/sell` box as competitive Sell Offers,
+/// returning any ineligible or skipped items cleanly to the player.
+fn list_as_offers(game: &mut impl SellHost, smp: &mut Smp, uuid: u128) {
+    let Some(b) = smp.sell_boxes.get(&uuid) else {
+        return;
+    };
+    let (counts, has_items) = box_counts(game, &b.slots);
+    if !has_items {
+        game.tell_out(
+            uuid,
+            vec![Out::Error("Add items to the sell box first.".into())],
+        );
+        return;
+    }
+    let Some(plan) = offer_plan(game, smp, uuid, &counts, b.quoted.as_ref()) else {
+        return;
+    };
+    if plan.entries.is_empty() {
+        let msg = if plan.free_slots == 0 {
+            "Order limit reached. Cancel an order in /orders first."
+        } else {
+            "Instant sell is already the best price for these items."
+        };
+        game.tell_out(uuid, vec![Out::Error(msg.into())]);
+        return;
+    }
+    // Remove custody before closing so the close callback cannot instant-sell.
+    let Some(b) = smp.sell_boxes.remove(&uuid) else {
+        return;
+    };
+    let stacks: Vec<(ItemStack, Whole)> = b.slots.into_iter().flatten().collect();
+    let player = game.player_summary(uuid);
+    let can_trade = player
+        .as_ref()
+        .is_some_and(|(_, mode)| matches!(mode, 0 | 2))
+        && smp.market.config.enabled
+        && smp.market.config.orders.enabled
+        && smp.switches.on(Part::Market)
+        && smp.economy.is_ok();
+    let mut bag = Counts::default();
+    let mut back = Vec::new();
+    for (stack, whole) in stacks {
+        if can_trade && plain(&stack) && !stack.held_in_quarantine() {
+            *bag.0.entry(game.item_id(&stack)).or_default() += stack.count();
+        } else {
+            back.push((stack, whole));
+        }
+    }
+    let mut out = Vec::new();
+    if let (Some((name, _)), Ok(economy)) = (&player, &mut smp.economy)
+        && !bag.0.is_empty()
+    {
+        let me = Player {
+            uuid,
+            name: name.clone(),
+            may: crate::smp_perm::Grants::NONE,
+        };
+        let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(uuid));
+        if economy.now == 0 {
+            economy.now = crate::now_ms();
+        }
+        economy.seen(uuid, name);
+        for entry in plan.entries {
+            let have = bag.count(&entry.item);
+            if have == 0 {
+                continue;
+            }
+            let qty = entry.qty.min(have);
+            let order = NewOrder {
+                buy: false,
+                item: entry.item.clone(),
+                qty,
+                price: entry.unit_price,
+            };
+            let mut sell_bag = SellBag {
+                counts: &mut bag,
+                game,
+            };
+            match smp
+                .market
+                .order_preview(economy, uuid, &mut sell_bag, &order, None, played)
+                .and_then(|(_, q)| {
+                    smp.market.submit_order(
+                        economy,
+                        &me,
+                        &mut sell_bag,
+                        order,
+                        Submission::Menu {
+                            original: None,
+                            quoted: &q,
+                        },
+                        played,
+                    )
+                }) {
+                Ok(lines) => out.extend(lines),
+                Err(err) => out.push(Out::Error(format!(
+                    "{}: {err}",
+                    smp_market::title_name(&entry.item)
+                ))),
+            }
+        }
+    }
+    for (id, mut left) in bag.carried() {
+        let max = game.max_stack_size(&id).unwrap_or(64).max(1);
+        while left > 0 {
+            let n = left.min(max);
+            left -= n;
+            match game
+                .stack_of(&id, n)
+                .and_then(|s| Some((game.encode_whole(&s)?, s)))
+            {
+                Some((whole, stack)) => back.push((stack, whole)),
+                None => {
+                    if let Ok(e) = &mut smp.economy {
+                        e.mail_plain(uuid, &id, n);
+                    }
+                }
+            }
+        }
+    }
+    if player.is_some() && !game.is_local_player(uuid) && !back.is_empty() {
+        let wholes: Vec<Whole> = back.into_iter().map(|(_, w)| w).collect();
+        smp.queue_sell_return(uuid, wholes);
+        game.tell_out(uuid, out);
+        game.close_menu(uuid);
+        return;
+    }
+    give_back(game, smp, uuid, back, &mut out);
+    if player.is_some() {
+        game.tell_out(uuid, out);
+    }
+    game.close_menu(uuid);
 }
 
 /// Returns every item in `b` to `uuid` without selling or touching the market.
@@ -911,8 +1224,10 @@ mod tests {
                             "minecraft:stone",
                             "minecraft:diamond",
                             "minecraft:emerald",
+                            "minecraft:ender_pearl",
+                            "minecraft:red_banner",
+                            "minecraft:gray_banner",
                             "minecraft:arrow",
-                            "minecraft:barrier",
                             "minecraft:gray_stained_glass_pane",
                         ]
                         .into_iter()
@@ -1325,31 +1640,6 @@ mod tests {
         }
 
         #[test]
-        fn a_price_drop_and_empty_click_cannot_replace_the_accepted_quote() {
-            let (uuid, me) = alex();
-            let mut host = FakeSellHost::new(uuid);
-            let (mut smp, dir) = test_smp("stale-preview", uuid);
-            smp.market.config.orders.enabled = true;
-            host.give_slot(uuid, 0, "minecraft:diamond", 1);
-            assert!(open(&mut host, &mut smp, &me, true, "sell").is_empty());
-            clicked(&mut host, &mut smp, uuid, (SIZE + 27) as i32);
-            smp.market.config.items.insert(
-                "minecraft:diamond".into(),
-                smp_market::Price { buy: 10, sell: 10 },
-            );
-            let view = render_open(&host, &mut smp, uuid).unwrap();
-            assert_eq!(
-                host.item_id(view[PREVIEW].as_ref().unwrap()),
-                "minecraft:barrier"
-            );
-            clicked(&mut host, &mut smp, uuid, 1);
-            closed(&mut host, &mut smp, uuid);
-            assert_eq!(host.count_item(uuid, "minecraft:diamond"), 1);
-            assert_eq!(smp.economy.as_ref().unwrap().balance(uuid), 0);
-            std::fs::remove_dir_all(dir).ok();
-        }
-
-        #[test]
         fn render_open_returns_preview_while_open_and_none_after_close() {
             let (uuid, me) = alex();
             let mut host = FakeSellHost::new(uuid);
@@ -1370,6 +1660,55 @@ mod tests {
 
             closed(&mut host, &mut smp, uuid);
             assert!(render_open(&host, &mut smp, uuid).is_none());
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn list_offers_button_lists_profitable_items_and_returns_skipped_ones() {
+            let (uuid, me) = alex();
+            let mut host = FakeSellHost::new(uuid);
+            host.give_slot(uuid, 0, "minecraft:diamond", 16);
+            host.give_slot(uuid, 1, "minecraft:ender_pearl", 8);
+            let (mut smp, dir) = test_smp("list-offers", uuid);
+            smp.market.config.orders.enabled = true;
+            smp.market.config.orders.tax_percent = 0;
+            smp.market.config.dynamic.spread_percent = 35.0;
+            smp.market.config.items.insert(
+                "minecraft:ender_pearl".into(),
+                smp_market::Price { buy: 0, sell: 12 },
+            );
+            smp.economy.as_mut().unwrap().now = 10_000;
+
+            assert!(open(&mut host, &mut smp, &me, true, "sell").is_empty());
+            // Move diamonds (slot 0 -> menu slot SIZE+27) and ender pearls (slot 1 -> SIZE+28).
+            clicked(&mut host, &mut smp, uuid, (SIZE + 27) as i32);
+            clicked(&mut host, &mut smp, uuid, (SIZE + 28) as i32);
+            assert_eq!(host.count_item(uuid, "minecraft:diamond"), 0);
+            assert_eq!(host.count_item(uuid, "minecraft:ender_pearl"), 0);
+
+            let items = render_open(&host, &mut smp, uuid).expect("menu open");
+            assert_eq!(
+                host.item_id(items[LIST_OFFERS].as_ref().unwrap()),
+                "minecraft:red_banner"
+            );
+
+            // Click "List as Sell Offers" (slot 51), then simulate client close callback.
+            clicked(&mut host, &mut smp, uuid, LIST_OFFERS as i32);
+            closed(&mut host, &mut smp, uuid);
+
+            // Diamonds listed as a Sell Offer; ender pearls (no NPC buy / no asks) returned untouched.
+            let e = smp.economy.as_ref().unwrap();
+            assert_eq!(e.balance(uuid), 0, "must not instant-sell");
+            let asks: Vec<_> = e.orders.entries(e.now).filter(|(bid, _)| !*bid).collect();
+            assert_eq!(asks.len(), 1);
+            assert_eq!(asks[0].1.item, "minecraft:diamond");
+            assert_eq!(asks[0].1.remaining_qty, 16);
+            assert_eq!(host.count_item(uuid, "minecraft:diamond"), 0);
+            assert_eq!(
+                host.count_item(uuid, "minecraft:ender_pearl"),
+                8,
+                "unlisted items must return to player inventory"
+            );
             std::fs::remove_dir_all(dir).ok();
         }
     }

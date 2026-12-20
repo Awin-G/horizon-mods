@@ -3985,6 +3985,9 @@ pub(crate) fn menu_clicked(
             }
             return;
         }
+        if let Ok(e) = &mut smp.economy {
+            e.now = crate::now_ms();
+        }
         sell::clicked(game, smp, uuid, slot);
         return;
     }
@@ -4802,7 +4805,7 @@ fn market_prices(
     use smp_market_menu::{Filter, Page, Sort, categories};
     let prefs = smp.market_menus.prefs_of(who);
     let mut prices = smp_market_menu::Prices::default();
-    if let Page::Quantity(id, false) = page {
+    if let Page::Quantity(id, false) | Page::QuickOffer(id) = page {
         prices.held = g.native_count_items(id);
     }
     if !page.browsing() {
@@ -4832,15 +4835,23 @@ fn market_prices(
             prices.owned.insert(id.into());
         }
     }
-    // Only price sorts need quotes beyond this page's visible tiles.
+    // Only price and demand sorts need data beyond this page's visible tiles.
     if !page.listing()
-        || prefs.filter.player_trades()
-        || !matches!(prefs.sort, Sort::Lowest | Sort::Highest)
+        || (prefs.filter.player_trades() && prefs.sort != Sort::Demand)
+        || !matches!(prefs.sort, Sort::Lowest | Sort::Highest | Sort::Demand)
     {
         return prices;
     }
+    let now = smp
+        .economy
+        .as_ref()
+        .map_or_else(|_| crate::now_ms(), |e| e.now);
     let ids = match page {
-        Page::Categories(_) | Page::Item(..) | Page::Options | Page::Quantity(..) => unreachable!(),
+        Page::Categories(_)
+        | Page::Item(..)
+        | Page::Options
+        | Page::Quantity(..)
+        | Page::QuickOffer(_) => unreachable!(),
         Page::Favorites(_) => smp
             .market_menus
             .favorites(who)
@@ -4854,17 +4865,32 @@ fn market_prices(
             .unwrap_or_default(),
         Page::Search(_) => smp.market.config.items.keys().cloned().collect(),
     };
-    prices.live.extend(
-        ids.into_iter()
-            .filter(|id| prefs.filter != Filter::Owned || prices.owned.contains(id))
-            .filter(|id| {
-                !matches!(page, Page::Search(_)) || smp_market_menu::matches(id, &prefs.query)
-            })
-            .map(|id| {
-                let price = live_prices(smp, who, &id);
-                (id, price)
-            }),
-    );
+    if prefs.sort == Sort::Demand {
+        prices.demand.extend(
+            ids.iter()
+                .filter(|id| prefs.filter != Filter::Owned || prices.owned.contains(*id))
+                .filter(|id| {
+                    !matches!(page, Page::Search(_)) || smp_market_menu::matches(id, &prefs.query)
+                })
+                .filter_map(|id| {
+                    let bought = smp.market.bought_24h(id, now);
+                    (bought > 0).then(|| (id.clone(), bought))
+                }),
+        );
+    }
+    if matches!(prefs.sort, Sort::Lowest | Sort::Highest) && !prefs.filter.player_trades() {
+        prices.live.extend(
+            ids.into_iter()
+                .filter(|id| prefs.filter != Filter::Owned || prices.owned.contains(id))
+                .filter(|id| {
+                    !matches!(page, Page::Search(_)) || smp_market_menu::matches(id, &prefs.query)
+                })
+                .map(|id| {
+                    let price = live_prices(smp, who, &id);
+                    (id, price)
+                }),
+        );
+    }
     prices
 }
 
@@ -4954,13 +4980,10 @@ fn market_items(
                 ui::cycle(g, "Filter", &names, selected)
             }
             C::Sort(sort) => {
-                let start = usize::from(!smp.market.config.orders.enabled);
-                ui::cycle(
-                    g,
-                    "Sort",
-                    &Sort::ALL.map(|s| s.name())[start..],
-                    sort as usize - start,
-                )
+                let choices = Sort::choices(smp.market.config.orders.enabled);
+                let names: Vec<_> = choices.iter().map(|s| s.name()).collect();
+                let selected = choices.iter().position(|s| *s == sort).unwrap_or_default();
+                ui::cycle(g, "Sort", &names, selected)
             }
             C::NoResults => g.with_lore(
                 g.button("minecraft:paper", "No matching items", "gray"),
@@ -5006,6 +5029,27 @@ fn market_items(
                 }
                 if lines.is_empty() {
                     lines.push(vec![Span::new("No instant trades", "gray")]);
+                }
+                if matches!(cell, C::Item(_))
+                    && prefs.sort == Sort::Demand
+                    && smp.market.config.orders.enabled
+                {
+                    let bought = prices
+                        .demand
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| smp.market.bought_24h(&id, now));
+                    if bought > 0 {
+                        let no_asks = active.get(id.as_str()).is_none_or(|s| s.asks.count == 0);
+                        let mut demand_line = vec![Span::new(
+                            format!("24h demand · {} bought", Economy::number(bought as i64)),
+                            if no_asks { "gold" } else { "gray" },
+                        )];
+                        if no_asks {
+                            demand_line.push(Span::new(" · No player offers", "yellow"));
+                        }
+                        lines.push(demand_line);
+                    }
                 }
                 if matches!(page, Page::Item(..) | Page::Favorites(_)) {
                     lines.push(vec![Span::new(
@@ -5073,18 +5117,44 @@ fn market_items(
                 } else {
                     let best = e.orders.tiers(&smp.market, id, buy, who, now, 1);
                     let button = g.button(icon, name, color);
-                    if let Some((price, _, _)) = best.first() {
-                        let label = if buy { "Top bid" } else { "Lowest offer" };
+                    if !buy {
+                        let have = g.native_count_items(id);
+                        let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(who));
+                        if let Some(q) =
+                            smp.market.quick_offer_quote(e, who, id, have, played, None)
+                        {
+                            let mut price = vec![Span::new(
+                                format!("{}c each", Economy::number(q.unit_price)),
+                                "gray",
+                            )];
+                            if q.gain_percent > 0 {
+                                price.push(Span::new(format!(" (+{}%)", q.gain_percent), "green"));
+                            }
+                            let lines =
+                                vec![price, vec![Span::new("Right-click: quick list", "gray")]];
+                            g.trade_tooltip(button, &[Span::new(name, color)], &lines)
+                        } else if let Some((price, _, _)) = best.first() {
+                            g.with_lore(
+                                button,
+                                &[(
+                                    format!("Lowest offer · {}c", Economy::number(*price)),
+                                    "gray",
+                                )],
+                            )
+                        } else {
+                            button
+                        }
+                    } else if let Some((price, _, _)) = best.first() {
                         g.with_lore(
                             button,
-                            &[(format!("{label} · {}c", Economy::number(*price)), "gray")],
+                            &[(format!("Top bid · {}c", Economy::number(*price)), "gray")],
                         )
                     } else {
                         button
                     }
                 }
             }
-            C::Buy(..) | C::Sell(..) | C::SellAll(_) => {
+            C::Buy(..) | C::Sell(..) | C::SellAll(_) | C::QuickOffer(..) | C::QuickOfferAll(_) => {
                 let (stack, quote) = orders::market_button(g, smp, who, cell);
                 if let Some(button) = quote {
                     quotes.insert(slot, button);
@@ -5242,7 +5312,10 @@ fn open_market_page(
         if prefs.filter.player_trades() {
             prefs.filter = smp_market_menu::Filter::All;
         }
-        if prefs.sort == smp_market_menu::Sort::Popular {
+        if matches!(
+            prefs.sort,
+            smp_market_menu::Sort::Popular | smp_market_menu::Sort::Demand
+        ) {
             prefs.sort = smp_market_menu::Sort::Catalog;
         }
     }
@@ -5344,6 +5417,7 @@ fn market_clicked(game: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, righ
                         | Cell::Item(_)
                         | Cell::Favorites
                         | Cell::Instant(_)
+                        | Cell::Create(false)
                         | Cell::Options
                 )
             ) {
@@ -5410,15 +5484,20 @@ fn market_clicked(game: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, righ
             out = orders::command(game, smp, &me, true, "order claim")
                 .unwrap_or_else(|err| vec![smp_style::error(err)]);
         }
-        Click::Buy(..) | Click::Sell(..) | Click::SellAll(_) => {
+        Click::Buy(..)
+        | Click::Sell(..)
+        | Click::SellAll(_)
+        | Click::QuickOffer(..)
+        | Click::QuickOfferAll(_) => {
             let Some(button) = smp.quotes.get(&who).and_then(|v| v.get(&slot)) else {
                 return;
             };
             let Ok(e) = &mut smp.economy else { return };
             e.now = now;
+            e.seen(who, &me.name);
             let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(who));
             out = button.execute(&mut smp.market, e, &me, &mut GameBag::new(game), played);
-            if let Page::Quantity(id, _) = &page {
+            if let Page::Quantity(id, _) | Page::QuickOffer(id) = &page {
                 refresh_item_charts(game, smp, who, id, now);
             }
         }
@@ -6533,6 +6612,18 @@ fn show_console(game: &mut Game<'_>, out: Vec<Out>) {
             Out::Tell(uuid, s) => {
                 game.native_tell(uuid, Text::literal(s).with_color(smp_style::GOLD));
             }
+            Out::TellRich(uuid, spans) => {
+                game.native_tell(uuid, render_rich(spans));
+                if let Some(target) = game.player_ref(uuid) {
+                    let _ = target.play_sound(
+                        game.h,
+                        crate::smp_ping::SOUND,
+                        mod_api::SoundSource::Players,
+                        0.6,
+                        1.15,
+                    );
+                }
+            }
             Out::All(s) => {
                 game.native_broadcast(Text::literal(s.clone()).with_color(smp_style::GOLD));
                 game.native_feedback(Text::literal(s));
@@ -6594,6 +6685,18 @@ fn show(game: &mut Game<'_>, out: Vec<Out>) {
             },
             Out::Tell(uuid, s) => {
                 game.native_tell(uuid, Text::literal(s).with_color(smp_style::GOLD));
+            }
+            Out::TellRich(uuid, spans) => {
+                game.native_tell(uuid, render_rich(spans));
+                if let Some(target) = game.player_ref(uuid) {
+                    let _ = target.play_sound(
+                        game.h,
+                        crate::smp_ping::SOUND,
+                        mod_api::SoundSource::Players,
+                        0.6,
+                        1.15,
+                    );
+                }
             }
             Out::All(s) => game.native_broadcast(Text::literal(s).with_color(smp_style::GOLD)),
             Out::Click(s, command) => {
@@ -6832,12 +6935,16 @@ pub(crate) fn tick(game: &mut Game<'_>) {
         if on(Part::Gambling) {
             out.extend(smp.lottery.tick(&smp.games.config, e, now, &mut below));
         }
+        // Sync connected players for live/offline order-book fill notifications.
+        let online_players: Vec<u128> = players.iter().map(|p| p.uuid).collect();
+        if on(Part::Market) {
+            out.extend(e.tick_orders(&online_players));
+        }
         // The auction house: notes for who came on, listings that ended.
         if let Some(a) = &mut smp.auction
             && on(Part::Auction)
         {
-            let on: Vec<u128> = players.iter().map(|p| p.uuid).collect();
-            out.extend(a.tick(e, &on, now));
+            out.extend(a.tick(e, &online_players, now));
         }
         // The daily report and, once a minute, web/economy.json (written off
         // the tick thread).

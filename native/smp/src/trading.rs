@@ -67,7 +67,7 @@ impl Frame {
                     format!("{} · page {}", prefs.filter.name(), p + 1)
                 }
                 Page::Search(p) => format!("Search · {} · page {}", prefs.query, p + 1),
-                Page::Item(id, ..) | Page::Quantity(id, _) => title_name(id),
+                Page::Item(id, ..) | Page::Quantity(id, _) | Page::QuickOffer(id) => title_name(id),
                 Page::Options => "Filter & Sort".into(),
             },
             Self::Orders(location) => location.label(),

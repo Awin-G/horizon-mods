@@ -3,7 +3,7 @@
 use crate::{
     smp_economy::{DAY_MS, Economy, MAX_AMOUNT, Out, Player},
     smp_market::{Bag, Counts, Market, Price, item_name, title_name, valid_id},
-    smp_market_prices::{Book, base_mid},
+    smp_market_prices::{Book, SellTime, base_mid},
     smp_store::{parse_uuid, uuid_string},
     smp_style,
 };
@@ -63,6 +63,17 @@ pub struct OrderMail {
     pub qty: u64,
 }
 
+/// Summary of order fills that occurred while the order owner was offline.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OfflineFills {
+    pub sales: u32,
+    pub items_sold: u64,
+    pub coins_earned: i64,
+    pub buys: u32,
+    pub items_bought: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Orders {
@@ -70,6 +81,8 @@ pub struct Orders {
     bids: BTreeMap<u64, BuyOrder>,
     asks: BTreeMap<u64, SellOffer>,
     mail: BTreeMap<String, Vec<OrderMail>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    offline: BTreeMap<String, OfflineFills>,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -276,6 +289,53 @@ impl Orders {
             self.deliver(&o.owner, &o.item, o.remaining_qty);
         }
     }
+
+    /// Total remaining quantity of active Sell Offers priced at or below `max_price`.
+    pub fn queue_ahead_asks(&self, item: &str, max_price: i64, now: i64) -> u64 {
+        self.asks
+            .values()
+            .filter(|o| o.expires_ms > now && o.item == item && o.unit_price <= max_price)
+            .map(|o| u64::from(o.remaining_qty))
+            .sum()
+    }
+
+    pub fn active_count(&self, who: u128, now: i64) -> usize {
+        let owner = uuid_string(who);
+        self.entries(now).filter(|(_, o)| o.owner == owner).count()
+    }
+
+    fn record_offline(&mut self, owner: &str, sale: bool, qty: u32, net: i64) {
+        let entry = self.offline.entry(owner.to_owned()).or_default();
+        if sale {
+            entry.sales = entry.sales.saturating_add(1);
+            entry.items_sold = entry.items_sold.saturating_add(u64::from(qty));
+            entry.coins_earned = entry.coins_earned.saturating_add(net);
+        } else {
+            entry.buys = entry.buys.saturating_add(1);
+            entry.items_bought = entry.items_bought.saturating_add(u64::from(qty));
+        }
+    }
+
+    pub fn take_offline(&mut self, who: u128) -> Option<OfflineFills> {
+        self.offline.remove(&uuid_string(who))
+    }
+}
+
+/// Real profit & time-to-sell quote for listing `qty` units as a competitive Sell Offer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickOfferQuote {
+    pub item: String,
+    pub qty: u32,
+    pub unit_price: i64,
+    pub instant_total: i64,
+    pub offer_total: i64,
+    pub gain: i64,
+    pub gain_percent: i64,
+    pub remaining: u32,
+    pub bought_24h: u64,
+    pub queue_ahead: u64,
+    pub est_time: SellTime,
+    pub quoted: Quote,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -464,13 +524,31 @@ impl Settlement {
                     ),
                 )
             };
+            let owner_uuid = parse_uuid(&owner).expect("validated owner");
             self.tax += fill.tax;
             self.events.push(serde_json::json!({"kind":"order_fill","id":fill.id,"item":quote.item,"qty":n,"amount":gross,
                 "from":if buy {who} else {&owner},"to":if buy {&owner} else {who},"tax":fill.tax}));
-            out.push(Out::Tell(
-                parse_uuid(&owner).expect("validated owner"),
-                message,
-            ));
+            if economy.online.contains(&owner_uuid) {
+                let spans = if buy {
+                    vec![
+                        smp_style::Span::new("Sell Offer filled · ", smp_style::GREEN),
+                        smp_style::trade_item(n, &quote.item),
+                        smp_style::Span::new(" for ", smp_style::GRAY),
+                        smp_style::Span::new(economy.money(net), smp_style::GOLD),
+                    ]
+                } else {
+                    vec![
+                        smp_style::Span::new("Buy Order filled · ", smp_style::GREEN),
+                        smp_style::trade_item(n, &quote.item),
+                        smp_style::Span::new(" ready ", smp_style::GRAY),
+                        smp_style::button("Claim", "/order claim", "Collect purchases"),
+                    ]
+                };
+                out.push(Out::TellRich(owner_uuid, spans));
+            } else {
+                orders.record_offline(&owner, buy, n, net);
+                out.push(Out::Tell(owner_uuid, message));
+            }
         }
         let sign = if buy { -1 } else { 1 };
         if quote.npc_qty > 0 {
@@ -485,6 +563,65 @@ impl Settlement {
 }
 
 impl Economy {
+    /// Syncs connected players and emits join summaries for any returning player
+    /// whose Buy Orders or Sell Offers filled while they were offline.
+    pub fn tick_orders(&mut self, online: &[u128]) -> Vec<Out> {
+        self.online = online.iter().copied().collect();
+        let mut out = Vec::new();
+        for &who in online {
+            let Some(summary) = self.orders.take_offline(who) else {
+                continue;
+            };
+            self.orders_changed();
+            let mut spans = vec![smp_style::Span::new(
+                "While you were away · ",
+                smp_style::GREEN,
+            )];
+            if summary.sales > 0 {
+                let noun = if summary.items_sold == 1 {
+                    "item"
+                } else {
+                    "items"
+                };
+                spans.push(smp_style::Span::new(
+                    format!(
+                        "Sold {} {noun} for ",
+                        Economy::number(summary.items_sold as i64)
+                    ),
+                    smp_style::WHITE,
+                ));
+                spans.push(smp_style::Span::new(
+                    self.money(summary.coins_earned),
+                    smp_style::GOLD,
+                ));
+            }
+            if summary.buys > 0 {
+                if summary.sales > 0 {
+                    spans.push(smp_style::Span::new(" · ", smp_style::GRAY));
+                }
+                let noun = if summary.items_bought == 1 {
+                    "item"
+                } else {
+                    "items"
+                };
+                spans.push(smp_style::Span::new(
+                    format!(
+                        "Bought {} {noun} ",
+                        Economy::number(summary.items_bought as i64)
+                    ),
+                    smp_style::WHITE,
+                ));
+                spans.push(smp_style::button(
+                    "Claim",
+                    "/order claim",
+                    "Collect purchases",
+                ));
+            }
+            out.push(Out::TellRich(who, spans));
+        }
+        out
+    }
+
     pub fn cancel_order(&mut self, who: u128, id: u64) -> Result<String, String> {
         self.cancel_order_to_bag(who, id, None).map(|o| o.plain())
     }
@@ -1052,6 +1189,10 @@ impl Market {
         if q.npc_qty > 0 {
             self.moved(item, q.npc_qty, true);
         }
+        let player_qty = q.qty.saturating_sub(q.npc_qty);
+        if player_qty > 0 {
+            self.record_order_volume(item, player_qty, e.now);
+        }
         let given = bag.give(item, q.qty);
         if given < q.qty {
             e.orders.deliver(&owner, item, q.qty - given);
@@ -1191,6 +1332,10 @@ impl Market {
         for q in sale.lines {
             if q.npc_qty > 0 {
                 self.record_sale(e, me, &q.item, q.npc_qty, q.npc_coins, e.now);
+            }
+            let player_qty = q.qty.saturating_sub(q.npc_qty);
+            if player_qty > 0 {
+                self.record_order_volume(&q.item, player_qty, e.now);
             }
             out.push(trade_receipt("Sold", &q, e));
         }
@@ -1468,7 +1613,128 @@ impl Market {
                 self.record_sale(e, me, item, q.npc_qty, q.npc_coins, e.now);
             }
         }
+        let player_qty = q.qty.saturating_sub(q.npc_qty);
+        if player_qty > 0 {
+            self.record_order_volume(item, player_qty, e.now);
+        }
         Ok(out)
+    }
+
+    /// Best competitive Sell Offer unit price for `item`: 1c below the lowest other
+    /// player's ask and/or 1c below the live NPC buy price (whichever is lower).
+    /// Returns `None` when there is no positive buyer price to undercut.
+    pub fn quick_offer_price(&self, e: &Economy, who: u128, item: &str) -> Option<i64> {
+        let owner = uuid_string(who);
+        let other_ask = e
+            .orders
+            .entries(e.now)
+            .filter(|(bid, o)| !*bid && o.item == item && o.owner != owner)
+            .map(|(_, o)| o.unit_price)
+            .min()
+            .map(|p| (p - 1).max(1));
+        let npc_buy = (self.base(item).buy > 0)
+            .then(|| self.value(item, 1, true).0)
+            .and_then(|p| (p > 1).then_some(p - 1));
+        match (other_ask, npc_buy) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Computes exact real profit and time-to-sell for quick-listing `qty` units of `item`.
+    /// Returns `None` unless listing strictly beats instant-selling and leaves a resting offer.
+    pub fn quick_offer_quote(
+        &self,
+        e: &Economy,
+        who: u128,
+        item: &str,
+        qty: u32,
+        played: i64,
+        instant_override: Option<i64>,
+    ) -> Option<QuickOfferQuote> {
+        if qty == 0
+            || !self.config.enabled
+            || !self.config.orders.enabled
+            || !valid_id(item)
+            || !self.config.items.contains_key(item)
+        {
+            return None;
+        }
+        let base = self.base(item);
+        if base.buy <= 0 && base.sell <= 0 {
+            return None;
+        }
+        let unit_price = self.quick_offer_price(e, who, item)?;
+        if unit_price <= 0 || unit_price.checked_mul(i64::from(qty))? > MAX_AMOUNT {
+            return None;
+        }
+        let npc_limit = self.npc_sale_limit(e, who, item, qty, played);
+        let instant_total = instant_override.unwrap_or_else(|| {
+            self.route(
+                e,
+                &self.book,
+                Request {
+                    who,
+                    item,
+                    qty,
+                    buy: false,
+                    route: Route::Market,
+                },
+                npc_limit,
+            )
+            .total
+        });
+        let quoted = self.route(
+            e,
+            &self.book,
+            Request {
+                who,
+                item,
+                qty,
+                buy: false,
+                route: Route::Limit(unit_price),
+            },
+            npc_limit,
+        );
+        if quoted.total > MAX_AMOUNT {
+            return None;
+        }
+        let remaining = qty.saturating_sub(quoted.qty);
+        if remaining == 0 {
+            return None;
+        }
+        let net_unit = net_unit_price(unit_price, self.config.orders.tax_percent);
+        let offer_total = quoted
+            .total
+            .saturating_add(net_unit.saturating_mul(i64::from(remaining)));
+        let gain = offer_total.saturating_sub(instant_total);
+        if gain <= 0 {
+            return None;
+        }
+        let gain_percent = if instant_total > 0 {
+            gain.saturating_mul(100) / instant_total
+        } else {
+            0
+        };
+        let bought_24h = self.bought_24h(item, e.now);
+        let queue_ahead = e.orders.queue_ahead_asks(item, unit_price, e.now);
+        let est_time = SellTime::estimate(remaining, queue_ahead, bought_24h);
+        Some(QuickOfferQuote {
+            item: item.to_owned(),
+            qty,
+            unit_price,
+            instant_total,
+            offer_total,
+            gain,
+            gain_percent,
+            remaining,
+            bought_24h,
+            queue_ahead,
+            est_time,
+            quoted,
+        })
     }
 }
 
@@ -1993,6 +2259,86 @@ mod tests {
     }
 
     #[test]
+    fn persisted_gold_offer_cannot_be_cleared_in_stacks_and_flipped_to_the_npc() {
+        use crate::smp_market_prices::{MINUTE_MS, Span};
+        let (mut m, mut e, _) = setup("gold-protection");
+        let gold = "minecraft:gold_ingot";
+        m.config
+            .items
+            .insert(gold.into(), Price { buy: 13, sell: 13 });
+        m.config.dynamic.depth.insert(gold.into(), 140.0);
+        e.now = 59 * MINUTE_MS;
+        e.orders = Orders::load(Some(&serde_json::json!({
+            "last_id": 1, "asks": {"1": {
+                "id": 1, "owner": uuid_string(1), "item": gold, "unit_price": 10,
+                "remaining_qty": 128, "total_qty": 572, "expires_ms": 100 * MINUTE_MS
+            }}
+        })))
+        .unwrap();
+        assert_eq!(m.value(gold, 128, false), (1325, 128));
+        let before = e.orders.clone();
+        m.tick_with_orders(e.now, Some(&e));
+        m.tick_with_orders(e.now + MINUTE_MS, Some(&e));
+        let expected = Price { buy: 11, sell: 10 };
+        for span in [Span::Minute, Span::Hour] {
+            assert_eq!(
+                m.book.chart_history(gold, span).next().unwrap().1,
+                Some(expected)
+            );
+        }
+        assert_eq!(m.unit_prices(Some(&e), 2, gold, 0), expected);
+        assert_eq!(e.orders, before);
+        let mut bag = Counts::default();
+        for left in [64, 0] {
+            m.buy(&mut e, &player(2), &mut bag, &[gold, "64"]);
+            assert_eq!(bag.count(gold), 128 - left);
+            assert_eq!(e.orders.asks.get(&1).map_or(0, |o| o.remaining_qty), left);
+        }
+        assert_eq!(e.balance(2), 100_000 - 1408);
+        assert_eq!(e.balance(1), 100_000 + 1366);
+        m.sell_guarded(
+            &mut e,
+            &player(2),
+            &mut bag,
+            &[gold, "128"],
+            60 * MINUTE_MS,
+            i64::MAX,
+        );
+        assert_eq!(bag.count(gold), 0);
+        assert_eq!(e.balance(2), 100_000 - 83);
+    }
+
+    #[test]
+    fn drifting_bid_refunds_only_the_filled_escrow_and_cannot_fund_a_cheaper_repurchase() {
+        let (mut m, mut e, _) = setup("bid-protection");
+        post(&mut m, &mut e, 1, true, 6, 220);
+        m.config.dynamic.buy_min_factor = 0.6;
+        m.book.items.entry(ITEM.into()).or_default().factor = 0.75;
+        let mut bag = Inventory::new(6);
+        assert_eq!(
+            m.unit_prices(Some(&e), 2, ITEM, 0),
+            Price {
+                buy: 181,
+                sell: 175
+            }
+        );
+        assert_eq!(m.unit_prices(Some(&e), 1, ITEM, 0).sell, 119);
+        m.sell(&mut e, &player(2), &mut bag, &[ITEM, "2"]);
+        assert_eq!(e.balance(1), 100_000 - 4 * 220 - 360);
+        assert_eq!(e.balance(2), 100_350);
+        assert_eq!(e.orders.bids[&1].escrow_coins, 880);
+        e.orders = Orders::load(Some(&serde_json::to_value(&e.orders).unwrap())).unwrap();
+        m.sell(&mut e, &player(2), &mut bag, &[ITEM]);
+        assert_eq!(e.orders.waiting(1), 6);
+        assert_eq!(e.balance(1), 100_000 - 1080);
+        assert_eq!(e.flows().burned["order_tax"], 31);
+        assert_eq!(m.book.factor(ITEM), 0.75);
+        m.buy(&mut e, &player(2), &mut bag, &[ITEM, "6"]);
+        assert_eq!(bag.count, 6);
+        assert!(e.balance(2) < 100_000);
+    }
+
+    #[test]
     fn worth_and_market_share_one_net_price_and_depth_per_side() {
         let (mut m, mut e, _) = setup("price-lines");
         let npc = vec![
@@ -2329,86 +2675,6 @@ mod tests {
     }
 
     #[test]
-    fn persisted_gold_offer_cannot_be_cleared_in_stacks_and_flipped_to_the_npc() {
-        use crate::smp_market_prices::{MINUTE_MS, Span};
-        let (mut m, mut e, _) = setup("gold-protection");
-        let gold = "minecraft:gold_ingot";
-        m.config
-            .items
-            .insert(gold.into(), Price { buy: 13, sell: 13 });
-        m.config.dynamic.depth.insert(gold.into(), 140.0);
-        e.now = 59 * MINUTE_MS;
-        e.orders = Orders::load(Some(&serde_json::json!({
-            "last_id": 1, "asks": {"1": {
-                "id": 1, "owner": uuid_string(1), "item": gold, "unit_price": 10,
-                "remaining_qty": 128, "total_qty": 572, "expires_ms": 100 * MINUTE_MS
-            }}
-        })))
-        .unwrap();
-        assert_eq!(m.value(gold, 128, false), (1325, 128));
-        let before = e.orders.clone();
-        m.tick_with_orders(e.now, Some(&e));
-        m.tick_with_orders(e.now + MINUTE_MS, Some(&e));
-        let expected = Price { buy: 11, sell: 10 };
-        for span in [Span::Minute, Span::Hour] {
-            assert_eq!(
-                m.book.chart_history(gold, span).next().unwrap().1,
-                Some(expected)
-            );
-        }
-        assert_eq!(m.unit_prices(Some(&e), 2, gold, 0), expected);
-        assert_eq!(e.orders, before);
-        let mut bag = Counts::default();
-        for left in [64, 0] {
-            m.buy(&mut e, &player(2), &mut bag, &[gold, "64"]);
-            assert_eq!(bag.count(gold), 128 - left);
-            assert_eq!(e.orders.asks.get(&1).map_or(0, |o| o.remaining_qty), left);
-        }
-        assert_eq!(e.balance(2), 100_000 - 1408);
-        assert_eq!(e.balance(1), 100_000 + 1366);
-        m.sell_guarded(
-            &mut e,
-            &player(2),
-            &mut bag,
-            &[gold, "128"],
-            60 * MINUTE_MS,
-            i64::MAX,
-        );
-        assert_eq!(bag.count(gold), 0);
-        assert_eq!(e.balance(2), 100_000 - 83);
-    }
-
-    #[test]
-    fn drifting_bid_refunds_only_the_filled_escrow_and_cannot_fund_a_cheaper_repurchase() {
-        let (mut m, mut e, _) = setup("bid-protection");
-        post(&mut m, &mut e, 1, true, 6, 220);
-        m.config.dynamic.buy_min_factor = 0.6;
-        m.book.items.entry(ITEM.into()).or_default().factor = 0.75;
-        let mut bag = Inventory::new(6);
-        assert_eq!(
-            m.unit_prices(Some(&e), 2, ITEM, 0),
-            Price {
-                buy: 181,
-                sell: 175
-            }
-        );
-        assert_eq!(m.unit_prices(Some(&e), 1, ITEM, 0).sell, 119);
-        m.sell(&mut e, &player(2), &mut bag, &[ITEM, "2"]);
-        assert_eq!(e.balance(1), 100_000 - 4 * 220 - 360);
-        assert_eq!(e.balance(2), 100_350);
-        assert_eq!(e.orders.bids[&1].escrow_coins, 880);
-        e.orders = Orders::load(Some(&serde_json::to_value(&e.orders).unwrap())).unwrap();
-        m.sell(&mut e, &player(2), &mut bag, &[ITEM]);
-        assert_eq!(e.orders.waiting(1), 6);
-        assert_eq!(e.balance(1), 100_000 - 1080);
-        assert_eq!(e.flows().burned["order_tax"], 31);
-        assert_eq!(m.book.factor(ITEM), 0.75);
-        m.buy(&mut e, &player(2), &mut bag, &[ITEM, "6"]);
-        assert_eq!(bag.count, 6);
-        assert!(e.balance(2) < 100_000);
-    }
-
-    #[test]
     fn stale_buy_and_spam_click_leave_balance_and_inventory_intact() {
         let (mut m, mut e, _) = setup("stale-buy");
         post(&mut m, &mut e, 1, false, 2, 180);
@@ -2655,6 +2921,25 @@ mod tests {
                 .any(|span| span.text.contains("fee") && span.color == "red"),
             "{sell_lore:?}"
         );
+
+        m.config.orders.tax_percent = 0;
+        let zero_sale = m.sale_quote(&e, 1, &counts, 0, None);
+        assert_eq!(zero_sale.total, 380);
+        assert!(
+            zero_sale
+                .lines
+                .iter()
+                .flat_map(|q| &q.players)
+                .all(|f| f.tax == 0)
+        );
+        let zero_lore: Vec<_> = zero_sale.lines.iter().flat_map(Quote::lore).collect();
+        assert!(
+            zero_lore
+                .iter()
+                .flatten()
+                .all(|span| !span.text.to_lowercase().contains("fee")),
+            "{zero_lore:?}"
+        );
     }
 
     #[test]
@@ -2710,5 +2995,85 @@ mod tests {
         assert_eq!(roomy.count, 5);
         assert_eq!(e.orders.waiting(1), 4); // only the earlier 4 overflow
         assert_eq!(out2.plain(), "Offer #2 cancelled. Returned 5 × Diamond.");
+    }
+
+    #[test]
+    fn quick_offer_quote_computes_real_gain_and_skips_unprofitable_items() {
+        let (mut m, mut e, _dir) = setup("quick_offer");
+        m.config.orders.tax_percent = 0;
+        m.config.dynamic.spread_percent = 35.0;
+        m.config
+            .items
+            .insert("minecraft:ender_pearl".into(), Price { buy: 0, sell: 12 });
+        m.record_order_volume(ITEM, 48, e.now);
+
+        // No player asks yet: undercuts NPC buy by 1c, strictly beating instant sell.
+        let q = m
+            .quick_offer_quote(&e, 1, ITEM, 16, 0, None)
+            .expect("diamond offer beats instant sell");
+        let npc_buy = m.value(ITEM, 1, true).0;
+        assert_eq!(q.unit_price, npc_buy - 1);
+        assert_eq!(q.offer_total - q.instant_total, q.gain);
+        assert!(q.gain > 0);
+        assert_eq!(q.est_time, SellTime::Hours(8));
+
+        // When another player posts a cheaper ask, quick_offer_price undercuts it by 1c.
+        post(&mut m, &mut e, 2, false, 10, q.unit_price - 10);
+        let q2 = m
+            .quick_offer_quote(&e, 1, ITEM, 16, 0, None)
+            .expect("undercuts competing ask");
+        assert_eq!(q2.unit_price, q.unit_price - 11);
+
+        // buy == 0 with no player asks has no buyer reference price -> None (no fake guess).
+        assert!(
+            m.quick_offer_quote(&e, 1, "minecraft:ender_pearl", 16, 0, None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fill_notifications_style_online_and_summarize_offline_on_join() {
+        let (mut m, mut e, dir) = setup("fill_notifs");
+        m.config.orders.tax_percent = 0;
+        post(&mut m, &mut e, 1, false, 10, 220);
+
+        // Player 1 is online: receives live styled Out::TellRich, nothing persisted offline.
+        e.online.insert(1);
+        let mut bag = Inventory::new(0);
+        let online_out = m.buy(&mut e, &player(2), &mut bag, &[ITEM, "4"]);
+        assert!(
+            online_out.iter().any(|o| matches!(
+                o,
+                Out::TellRich(1, spans) if spans.iter().any(|s| s.text.contains("Sell Offer filled"))
+            )),
+            "{online_out:?}"
+        );
+        assert!(e.tick_orders(&[1]).is_empty());
+
+        // Player 1 goes offline; remaining 6 sell, and a Buy Order fills while offline.
+        e.online.remove(&1);
+        post(&mut m, &mut e, 1, true, 5, 190);
+        let mut bag2 = Inventory::new(0);
+        let _ = m.buy(&mut e, &player(2), &mut bag2, &[ITEM, "6"]);
+        let mut sell_bag = Inventory::new(5);
+        let _ = m.sell(&mut e, &player(2), &mut sell_bag, &[ITEM]);
+        e.save().unwrap();
+
+        // Persists across Economy reload and delivers a single join summary once.
+        let mut reloaded = Economy::open(&dir, Default::default()).unwrap();
+        let join_out = reloaded.tick_orders(&[1]);
+        assert_eq!(join_out.len(), 1, "{join_out:?}");
+        let summary = join_out[0].plain();
+        assert!(summary.contains("While you were away"), "{summary}");
+        assert!(
+            summary.contains("Sold 6 items for 1,320 coins"),
+            "{summary}"
+        );
+        assert!(summary.contains("Bought 5 items"), "{summary}");
+        assert!(summary.contains("[Claim]"), "{summary}");
+        assert!(
+            reloaded.tick_orders(&[1]).is_empty(),
+            "offline summary must clear after delivery"
+        );
     }
 }

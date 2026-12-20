@@ -1736,6 +1736,21 @@ impl Market {
         self.book = book;
         self.book_dirty = true;
     }
+
+    /// Records P2P order-book demand so 24h demand & time estimates stay accurate
+    /// as trading moves off the NPC curve. Does not touch NPC price factor or volume.
+    pub(crate) fn record_order_volume(&mut self, id: &str, n: u32, now: i64) {
+        if n == 0 {
+            return;
+        }
+        self.book.record_order_buy(id, n, now);
+        self.book_dirty = true;
+    }
+
+    /// Units of `id` bought by players (NPC + P2P) over the last 24 hours.
+    pub fn bought_24h(&self, id: &str, now: i64) -> u64 {
+        self.book.bought_24h(id, now)
+    }
 }
 
 /// `minecraft:iron_ingot` as `Iron Ingot`.

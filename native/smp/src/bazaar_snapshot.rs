@@ -1880,7 +1880,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     assert_eq!(host.name(21), "Special");
     assert_eq!(host.name(22), "Group 12");
     host.click(21);
-    assert_eq!(host.name(0), "Chunk Loader");
+    assert_eq!(host.name(0), "Chunk Loader ★");
     assert_eq!(host.name(53), " ");
     host.click(45);
     host.click(45);
@@ -1896,7 +1896,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     assert!(host.current().title.starts_with("Market"));
     assert_eq!(host.name(45), "Back to Game");
     host.click(8);
-    let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader").unwrap();
+    let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader ★").unwrap();
     host.right(loader);
     with_smp(|s| {
         trading::save_menus(&dir, &mut s.market_menus);
@@ -1908,6 +1908,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     host.click(52);
     host.click(21);
     assert!(host.current().title.starts_with("Special"));
+    assert_eq!(host.name(0), "Chunk Loader");
     assert!(host.lore(0).contains(&"Right-click to favorite".into()));
     host.click(8);
     assert_eq!(host.name(0), "Diamond ★");
@@ -1978,7 +1979,7 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     assert_eq!(host.chat.len(), messages);
     host.creative = false;
     host.command("market search chunk loader");
-    assert_eq!(host.name(0), "Chunk Loader");
+    assert_eq!(host.name(0), "Chunk Loader ★");
     host.click(0);
     let offer = host.window;
     let before = balance();
@@ -2084,6 +2085,18 @@ fn dump_bazaar_menus_snapshot() {
         ]
     );
     host.click(27);
+    with_smp(|s| s.market.config.orders.tax_percent = 0);
+    host.command("ah sell 20001 64");
+    assert_eq!(
+        host.lore(31),
+        [
+            "64 × Diamond @ 313c",
+            "If sold · 20,032 coins",
+            "Market · Manage in My Trades"
+        ]
+    );
+    host.click(27);
+    with_smp(|s| s.market.config.orders.tax_percent = 3);
     host.command("ah sell 20001 64");
     assert_eq!(host.name(27), "Back to Game");
     assert!(
