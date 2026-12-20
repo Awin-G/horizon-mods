@@ -3774,3 +3774,164 @@ fn dump_bazaar_menus_snapshot() {
         std::fs::write(path, serde_json::to_vec_pretty(&dump).unwrap()).unwrap();
     }
 }
+
+#[test]
+fn clicking_an_inventory_item_in_market_opens_its_page_or_reports_in_chat() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(&audit_path().with_extension("claims"), Default::default());
+    smp.places =
+        smp_places::Places::open(&audit_path().with_extension("places"), Default::default());
+    let mut host = MenuHost::new(&smp);
+    let _ = loaders::ITEM.set(
+        host.item_key(&Identifier::parse("minecraft:lodestone").unwrap())
+            .unwrap(),
+    );
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+
+    host.inner.players.get_mut(DUCKY).unwrap().slots.clear();
+    host.give(0, DIAMOND, 5);
+    host.give(1, "minecraft:lodestone", 1);
+    with_smp(|s| {
+        let places = s.places.as_mut().unwrap();
+        for i in 0..36_000 {
+            places.played(DUCKY, i * 1000, i == 35_999);
+        }
+        places.played(DUCKY, 36_000_000, false);
+    });
+    host.command("chunkloader");
+    host.click(13);
+    let loader_inv_slot = host
+        .inner
+        .players
+        .get(DUCKY)
+        .unwrap()
+        .slots
+        .iter()
+        .find_map(|(&idx, stack)| loaders::marked(stack).then_some(idx as usize))
+        .expect("chunk loader should be delivered to inventory");
+    assert!(
+        loader_inv_slot < 9,
+        "expected hotbar slot, got {loader_inv_slot}"
+    );
+    host.chat.clear();
+
+    host.command("market");
+    let root_window = host.window;
+    let rows = usize::from(host.current().rows);
+    let hotbar_slot = |idx: usize| (rows * 9 + 27 + idx) as i32;
+
+    // Right-click, shift-click, and empty-slot clicks do nothing.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        1,
+        0,
+    );
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        0,
+        1,
+    );
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(5),
+        0,
+        0,
+    );
+    assert_eq!(host.window, root_window);
+    assert!(host.chat.is_empty());
+
+    // Clicking an untraded item reports in chat without closing the Market window.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(1),
+        0,
+        0,
+    );
+    assert_eq!(host.window, root_window);
+    assert!(host.chest.is_some());
+    assert!(
+        host.chat
+            .last()
+            .is_some_and(|line| line.plain().contains("The Market doesn't trade Lodestone.")),
+        "{:?}",
+        host.chat
+    );
+    host.chat.clear();
+
+    // Clicking a traded item jumps to its Market page, preserves the stack, and Back returns.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        0,
+        0,
+    );
+    assert!(
+        host.current().title.starts_with("Market · Diamond"),
+        "{}",
+        host.current().title
+    );
+    assert_eq!(host.inventory(DIAMOND), 5);
+    let item_window = host.window;
+    // Clicking the same item again while already on its page is a no-op.
+    let item_hotbar_0 = (usize::from(host.current().rows) * 9 + 27) as i32;
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        item_window,
+        item_hotbar_0,
+        0,
+        0,
+    );
+    assert_eq!(host.window, item_window);
+
+    // Back returns to the Market list.
+    host.click(36);
+    assert!(
+        host.current().title.starts_with("Market"),
+        "{}",
+        host.current().title
+    );
+    assert!(!host.current().title.starts_with("Market · Diamond"));
+
+    // Clicking a marked Chunk Loader opens the Chunk Loader offer page and Back returns.
+    let list_window = host.window;
+    let loader_slot = (usize::from(host.current().rows) * 9 + 27 + loader_inv_slot) as i32;
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        list_window,
+        loader_slot,
+        0,
+        0,
+    );
+    assert!(
+        host.current().title.starts_with("Chunk Loader"),
+        "{}",
+        host.current().title
+    );
+    host.click(18);
+    assert!(
+        host.current().title.starts_with("Market"),
+        "{}",
+        host.current().title
+    );
+}

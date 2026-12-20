@@ -5334,6 +5334,56 @@ fn open_market_page(
     }
 }
 
+fn market_inventory_clicked(
+    game: &mut Game<'_>,
+    smp: &mut Smp,
+    who: u128,
+    page: &smp_market_menu::Page,
+    from: trading::Frame,
+    inv_slot: usize,
+) {
+    let Some(stack) = game
+        .native_player_stacks(who)
+        .and_then(|slots| slots.get(inv_slot).cloned().flatten())
+    else {
+        return;
+    };
+    if loaders::marked(&stack) {
+        if let Err(error) = loaders::offer(game, smp, who, Some(from)) {
+            tell(game, who, vec![smp_style::error(error)]);
+        }
+        return;
+    }
+    let id = game.item_id(&stack);
+    if matches!(page, smp_market_menu::Page::Item(current, ..) if current == &id) {
+        return;
+    }
+    let now = crate::now_ms();
+    let prices = market_prices(game, smp, who, &smp_market_menu::Page::Search(0));
+    let Some(item_page) = smp.market_menus.page_of(
+        &smp.shop_config,
+        &smp.market,
+        who,
+        &id,
+        &active_items(smp, now),
+        &prices,
+    ) else {
+        tell(
+            game,
+            who,
+            vec![smp_style::error(format!(
+                "The Market doesn't trade {}.",
+                smp_market::title_name(&id)
+            ))],
+        );
+        return;
+    };
+    smp.navigation.push(who, from);
+    let out =
+        trading::Frame::Market(item_page, smp.market_menus.prefs_of(who)).open(game, smp, who);
+    tell(game, who, out);
+}
+
 fn market_clicked(game: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, right: bool) {
     use smp_market_menu::{Cell, Click, Page};
     use trading::Frame;
@@ -5350,6 +5400,13 @@ fn market_clicked(game: &mut Game<'_>, smp: &mut Smp, who: u128, slot: i32, righ
     };
     let page = smp.market_menus.views[&who].1.clone();
     let from = Frame::Market(page.clone(), smp.market_menus.prefs_of(who));
+    if !right
+        && let Some(inv_slot) =
+            native_menu_inventory_slot(usize::from(page.rows()) * 9, slot as i32)
+    {
+        market_inventory_clicked(game, smp, who, &page, from, inv_slot);
+        return;
+    }
     let cell = smp
         .market_menus
         .shown
