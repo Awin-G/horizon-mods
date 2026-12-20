@@ -7,9 +7,11 @@ Tectonic Reworked brings **Tectonic 3.0.32** world generation to [Horizon](https
 
 **What it does**
 
-- **Base pack**: Tectonic's density functions, noise router, noise settings, material rules and world presets, converted for Horizon's pack format. It works on its own.
+- **Base pack**: Tectonic's density functions, noises, splines and terrain-shaping formulas, converted for Horizon's pack format. It works on its own.
 - **Terratonic overlay**: registered only while a mod with id `terralith` is enabled, so Tectonic can coexist with a locally installed Terralith. No Terralith data is bundled.
 - **Native config node**: `tectonic:config_constant` is a native `DensityFunctionType` with Tectonic 3.0.32 defaults. Override values at launch with `TECTONIC_<KEY>` environment variables (for example `TECTONIC_VERTICAL_SCALE=1.5`). `min_y` and `max_y` stay fixed because the build-time clamp bounds use them.
+
+No Minecraft/Mojang data is redistributed: Tectonic's noise-settings override (which repeats vanilla's spawn_target/noise_router/material_rule/debug tables), the five material-rule files it copies from vanilla, the aquifer functions only that override references, and two unread tag files are omitted. Horizon's own noise settings reference the same density-function ids, so the Tectonic terrain overrides still apply; Tectonic's custom aquifer functions and debug labels are not applied (vanilla aquifers are used).
 
 **Differences from the original and limits**
 
@@ -37,5 +39,5 @@ version = "0.1.0"
 published = "2026-12-20"
 game = "26.3"
 file = "tectonic_reworked-0.1.0.hmod"
-sha256 = "0578bda8228e4d4cac76532687669e74e15004c3acb8c917e0f0d3c6046d173b"
+sha256 = "d237c37656ef95a7fc0365ce4dfc090f8576c11370c656e6a9bf84e0c0b69ac0"
 changelog = """First public release of Tectonic Reworked: Tectonic 3.0.32 worldgen for Horizon 26.3 (c666da0, native API 0.2). Rebuilt against the official signed SDK; committed converted base and Terratonic packs; native config tests and official-style CI; Terralith is not bundled (Stardust Labs License) and the Terratonic overlay enables only when a local terralith mod is present. Package built and checked with cargo horizon-mod (c666da0), unit tests and fmt/clippy clean, installed from GitHub in the Horizon launcher and native-built."""
