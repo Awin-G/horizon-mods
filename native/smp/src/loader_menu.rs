@@ -115,8 +115,16 @@ fn summary(
         "Ready" => "aqua",
         _ => "gold",
     };
-    let title = if unit.seconds == 0 {
+    let title = if !unit.has_time() {
         "Chunk Loader · Empty".into()
+    } else if let Some(n) = loaders
+        .active_uncovered(id, unit)
+        .filter(|&n| n < AREA_CHUNKS)
+    {
+        format!(
+            "{status} ({n}/{AREA_CHUNKS}) · {}",
+            balance(loaders, e, unit.seconds)
+        )
     } else {
         format!("{status} · {}", balance(loaders, e, unit.seconds))
     };
@@ -126,7 +134,7 @@ fn summary(
             (location(&unit.site), "gray"),
             (coverage(&unit.site), "aqua"),
             (
-                "Free while all 9 chunks are already ticking.".into(),
+                "Billed per chunk not already ticking (free at 0/9).".into(),
                 "white",
             ),
         ],
