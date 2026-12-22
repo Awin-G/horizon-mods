@@ -1,7 +1,7 @@
 id = "travelers_titles"
 kind = "native-mod"
 name = "Traveler's Titles"
-summary = "Localized biome, structure and dimension titles for Horizon 26.3, best-effort multiplayer (side = client): structures when the server has it, biome/dimension titles locally when it does not; dwell/combat/cooldown, long-title scaling, 145 languages with own Terralith names."
+summary = "Biome, structure and dimension titles for Horizon 26.3; side = client: server structures, biome/dimension local fallback, 145 languages, own Terralith names."
 description = """
 Traveler's Titles for Horizon shows a localized big title and subtitle when you enter a new biome, structure or dimension. It is an **unofficial, independent clean-room rewrite** inspired by [Traveler's Titles](https://modrinth.com/mod/travelers-titles) by YUNG and contributors (LGPL-3.0-only); it is not a port or translation and contains no upstream code, assets or language text. The name is kept as a tribute.
 
