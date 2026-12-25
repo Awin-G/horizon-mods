@@ -1,7 +1,7 @@
 id = "chat_translate"
 kind = "native-mod"
 name = "Chat Translate"
-summary = "Translate chat locally via an OpenAI-compatible API: /translate or /ts sends, incoming chat translates, fold original, system-message toggle, master switch, echo off, 145 languages; Simplified Chinese uses a gated Minecraft glossary."
+summary = "Chat translation via OpenAI-compatible API: /translate or /ts, incoming chat, fold original, system-message toggle, 145 languages, zh-Hans Minecraft glossary."
 description = """
 Chat Translate adds local chat translation to **Horizon 26.3**. It is a **client-only native mod**: a server does not need it and it is not compared in the join-time mod list. The mod is original work by Awin-G under MIT; it is not a port or translation of another mod, and it contains no Minecraft/Mojang code, assets, language files or game-data tables.
 
